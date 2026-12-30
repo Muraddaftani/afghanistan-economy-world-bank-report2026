@@ -70,7 +70,10 @@ def control(field: str, labels: tuple[str, str], low, high, step, help_text=None
 
 @st.cache_data
 def art_uri():
-    return base64.b64encode((ROOT / "assets" / "valley.webp").read_bytes()).decode("ascii")
+    path = ROOT / "assets" / "valley.webp"
+    if not path.exists():
+        return ""
+    return base64.b64encode(path.read_bytes()).decode("ascii")
 
 direction = "rtl" if dari else "ltr"
 shade = "270deg" if dari else "90deg"
