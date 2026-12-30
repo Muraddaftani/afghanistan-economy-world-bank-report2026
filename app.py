@@ -8,6 +8,9 @@ st.set_page_config(page_title="Afghanistan Economy", page_icon="🇦🇫", layou
 st.html("""<style>
 .hero{background:linear-gradient(120deg,#0b352e,#1f7a5f);color:#fff;border-radius:18px;padding:26px 30px}
 .hero h1{color:#fff;margin:0;font-size:2.1rem}.hero p{margin:8px 0 0;color:#e8f5ee;font-size:1.1rem}
+[data-testid="stMetric"]{border:1px solid #9ab8aa55;border-radius:14px;padding:12px 16px}
+[data-testid="stMetricValue"]{color:#1f9d74}
+button[data-baseweb="tab"]{font-weight:700}
 </style><div class="hero"><h1>Afghanistan's economy is growing, but people are getting poorer</h1>
 <p>Too little work, a fast-growing population and weak trade. Priority: paid work, food this winter, open trade routes and water.</p></div>""")
 
@@ -52,6 +55,7 @@ ACTIONS = [
 ]
 # label: (World Bank code, higher is better)
 LIVE = {
+ "Foreign direct investment (% of GDP)": ("BX.KLT.DINV.WD.GD.ZS", True),
  "GDP per person (US$)": ("NY.GDP.PCAP.CD", True), "Economic growth (%)": ("NY.GDP.MKTP.KD.ZG", True),
  "Inflation (%)": ("FP.CPI.TOTL.ZG", False), "Electricity access (%)": ("EG.ELC.ACCS.ZS", True),
  "Basic drinking water (%)": ("SH.H2O.BASW.ZS", True), "Life expectancy (years)": ("SP.DYN.LE00.IN", True),
@@ -70,7 +74,7 @@ def fetch(code):
             for x in r.json()[1] if x["value"] is not None]
     return pd.DataFrame(rows), datetime.now().strftime("%d %b %Y %H:%M")
 
-tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do", "🏗️ Canal & projects", "📦 Buy & sell"])
+tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do", "🏗️ Canal & projects", "📦 Buy & sell", "🥧 GDP & money", "⚡ Dams, energy & investment"])
 
 with tabs[0]:
     key = [FACTS[i] for i in (1, 6, 9, 12)]
@@ -217,3 +221,58 @@ with tabs[6]:
              "in the first 8 months of 2026, of which only about $12.8m was Afghan exports. Russia mainly sells fuel, gas, wheat, flour and oil.")
     cite(("Ariana News", "https://www.ariananews.af/russia-afghanistan-trade-surges-150-in-first-seven-months-of-2026/amp/"),
          ("Russia's Pivot to Asia", "https://russiaspivottoasia.com/russia-afghanistan-bilateral-trade-investment-november-2026-update/"))
+
+with tabs[7]:
+    st.info("GDP is what the country produces. Taxes are not an extra part of it: they are money the government collects from it. "
+            "Exports and imports belong to the spending side of GDP: exports are 7.6% of GDP, imports 72% (subtracted), FY2026 projection.")
+    a, b, c = st.columns(3)
+    a.metric("GDP, FY2026 projection", "$23.08bn")
+    b.metric("Population", "50.4 million")
+    c.metric("GDP per person", "$458")
+    st.subheader("Where GDP comes from")
+    rows = [("Services", 46.3), ("Agriculture", 37.0), ("Industry", 16.7)]
+    st.dataframe(pd.DataFrame([{"Sector": n, "Share": f"{p}%", "About US$ bn": round(23.08 * p / 100, 1),
+                                "About US$ per person": round(458 * p / 100)} for n, p in rows]), hide_index=True)
+    st.bar_chart(pd.Series(dict(rows), name="% of GDP"), horizontal=True)
+    st.caption("Dollar amounts apply the sector shares to total GDP, so they are approximate.")
+    st.subheader("Government money: in and out (% of GDP)")
+    st.graphviz_chart("""digraph { rankdir=LR; bgcolor=transparent; node [shape=box style="rounded,filled" fillcolor="#e3f2ea" fontsize=11]; edge [color="#1f7a5f"]
+    "Taxes on goods 4.0" -> Budget; "Trade taxes 3.6" -> Budget; "Income, property, direct 2.3" -> Budget; "Other taxes 1.8" -> Budget
+    "Non-tax revenue 7.5" -> Budget; "Grants 10.1" -> Budget; "Gap 2.1" -> Budget
+    Budget -> "Wages 12.2"; Budget -> "Externally financed 10.1"; Budget -> "Goods and services 4.6"; Budget -> "Transfers 2.7"
+    Budget -> "Capital 1.3"; Budget -> "Other 0.6" }""")
+    st.write("About 31.5% of GDP is spent, including donor-financed spending outside the budget. Only 1.3% is domestically financed capital.")
+    st.subheader("Which sectors get on-budget spending (FY2026 to September)")
+    st.bar_chart(pd.Series({"Security": 46.3, "Education": 15.6, "Infrastructure and resources": 9.1, "Governance": 8.6,
+                            "Social protection": 8.0, "Economy and private sector": 7.2, "Health": 2.2, "Agriculture": 1.1, "Other": 2.0}, name="%"), horizontal=True)
+    cite(WB, MON)
+
+with tabs[8]:
+    st.subheader("Dams")
+    st.dataframe(pd.DataFrame([
+        ("Salma (Herat)", "Completed 2016", "42 MW", "About 75,000 ha", "8am.media"),
+        ("Kamal Khan (Nimroz)", "Inaugurated 2021", "About 9 MW", "Up to 174,000 ha (planned)", "Government (DPM office)"),
+        ("Shah wa Arus (Kabul)", "Reported complete", "1.2 MW", "2,700 ha", "TOLOnews"),
+        ("Pashdan (Herat)", "Inaugurated 2025", "2 MW", "Sources conflict", "TOLOnews / The Diplomat"),
+        ("Kunar River dams", "Proposed", "Over 2,000 MW", "Not stated", "The Diplomat"),
+    ], columns=["Dam", "Status", "Power", "Irrigation", "Reported by"]), hide_index=True)
+    cite(("8am.media", "https://8am.media/eng/from-nakamuras-legacy-to-the-urgent-need-for-a-national-agricultural-transformation-in-afghanistan/"),
+         ("Deputy PM office", "https://dpmea.gov.af/infrastructure-projects-initiated-islamic-emirate-afghanistan-and-recent-progress"),
+         ("TOLOnews", "https://www.tolonews.com/business-193387"), ("The Diplomat", "https://thediplomat.com/2024/08/chinese-dam-construction-in-afghanistan-implications-for-pakistan/"))
+    st.write("Dams can raise growth by giving farms reliable water and businesses cheaper, steadier power. "
+             "We found no published estimate of their effect on GDP or income per person, so none is shown.")
+    st.caption("For scale: every extra 1% of GDP is about $231m, or about $4.60 per person.")
+    st.subheader("Where investment is short")
+    gaps = [
+        ("Energy", "About 80% of electricity was imported (government, 2023).", "Local hydro, solar and power lines"),
+        ("Water and sanitation", "Closing the basic service gap costs about 0.7% of GDP a year.", "Repair systems and safe supply"),
+        ("Private business", "Private investment fell to about 8% of GDP, lowest since FY2021.", "Finance, power and stable trade for firms"),
+        ("Public building", "Domestic capital spending is about 1.3% of GDP.", "Maintenance and irrigation first"),
+        ("Machinery", "Capital goods imports were 40% lower this year to September.", "Equipment for factories and food processing"),
+        ("Agriculture", "1.1% of on-budget sector spending, though it is 37% of GDP.", "Seeds, storage, processing, water"),
+    ]
+    for name, proof, need in gaps:
+        with st.expander(f"**{name}**: {proof}"):
+            st.write("Invest in: " + need)
+    cite(WB, MON, ("Deputy PM office", "https://dpmea.gov.af/infrastructure-projects-initiated-islamic-emirate-afghanistan-and-recent-progress"))
+    st.caption("Foreign direct investment trend: see the Live comparison tab.")
