@@ -1,21 +1,20 @@
-Afghanistan Economy Guided Decision Dashboard
----------------------------------------------
-Synthesizes 10 years of real-world data (FY2017-FY2026) from:
-  - World Bank (Afghanistan Development Update, Nov 2026 & Economic Monitor, Sep 2026)
-  - Asian Development Bank (ADO, Dec 2026)
-  - UNDP (Afghanistan Socioeconomic Review, May 2026)
-  - IPC (Acute Food Insecurity Analysis, Sep/Oct 2026)
-  - WFP (VAM Market Monitoring & Emergency Update, Dec 2026)
-  - OCHA (Humanitarian Needs & Response Plan 2027, Dec 2026)
-  - IOM & UNHCR (Operational Data Portal, Nov 2026)
-  - FAO / USDA / MAIL (Wheat & Cereal Balance, 2026)
-  - NSIA / Ministry of Economy / DAB (2026)
-Plus live World Bank Open Data API benchmarking & an interactive 2-year (FY2027-FY2028)
-data-driven forecast and scenario simulator.
-
-Run with:
-    streamlit run afghanistan_economy_dashboard.py
-"""
+# Afghanistan Economy Guided Decision Dashboard
+# ---------------------------------------------
+# Synthesizes 10 years of real-world data (FY2017-FY2026) from:
+#   - World Bank (Afghanistan Development Update, Nov 2026 & Economic Monitor, Sep 2026)
+#   - Asian Development Bank (ADO, Dec 2026)
+#   - UNDP (Afghanistan Socioeconomic Review, May 2026)
+#   - IPC (Acute Food Insecurity Analysis, Sep/Oct 2026)
+#   - WFP (VAM Market Monitoring & Emergency Update, Dec 2026)
+#   - OCHA (Humanitarian Needs & Response Plan 2027, Dec 2026)
+#   - IOM & UNHCR (Operational Data Portal, Nov 2026)
+#   - FAO / USDA / MAIL (Wheat & Cereal Balance, 2026)
+#   - NSIA / Ministry of Economy / DAB (2026)
+# Plus live World Bank Open Data API benchmarking & an interactive 2-year (FY2027-FY2028)
+# data-driven forecast and scenario simulator.
+#
+# Run with:
+#     streamlit run app.py
 
 from datetime import datetime
 import altair as alt
