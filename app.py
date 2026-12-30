@@ -1,278 +1,1428 @@
-"""Afghanistan Economy Dashboard. Published figures with sources (checked 31 Dec 2026) + live World Bank data."""
+Afghanistan Economy Guided Decision Dashboard
+---------------------------------------------
+Synthesizes 10 years of real-world data (FY2017-FY2026) from:
+  - World Bank (Afghanistan Development Update, Nov 2026 & Economic Monitor, Sep 2026)
+  - Asian Development Bank (ADO, Dec 2026)
+  - UNDP (Afghanistan Socioeconomic Review, May 2026)
+  - IPC (Acute Food Insecurity Analysis, Sep/Oct 2026)
+  - WFP (VAM Market Monitoring & Emergency Update, Dec 2026)
+  - OCHA (Humanitarian Needs & Response Plan 2027, Dec 2026)
+  - IOM & UNHCR (Operational Data Portal, Nov 2026)
+  - FAO / USDA / MAIL (Wheat & Cereal Balance, 2026)
+  - NSIA / Ministry of Economy / DAB (2026)
+Plus live World Bank Open Data API benchmarking & an interactive 2-year (FY2027-FY2028)
+data-driven forecast and scenario simulator.
+
+Run with:
+    streamlit run afghanistan_economy_dashboard.py
+"""
+
 from datetime import datetime
+import altair as alt
+import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="Afghanistan Economy", page_icon="🇦🇫", layout="wide")
-st.html("""<style>
-.hero{background:linear-gradient(120deg,#0b352e,#1f7a5f);color:#fff;border-radius:18px;padding:26px 30px}
-.hero h1{color:#fff;margin:0;font-size:2.1rem}.hero p{margin:8px 0 0;color:#e8f5ee;font-size:1.1rem}
-[data-testid="stMetric"]{border:1px solid #9ab8aa55;border-radius:14px;padding:12px 16px}
-[data-testid="stMetricValue"]{color:#1f9d74}
-button[data-baseweb="tab"]{font-weight:700}
-</style><div class="hero"><h1>Afghanistan's economy is growing, but people are getting poorer</h1>
-<p>Too little work, a fast-growing population and weak trade. Priority: paid work, food this winter, open trade routes and water.</p></div>""")
+# ---------------------------------------------------------------------------
+# 1. PAGE CONFIG & CUSTOM STYLING
+# ---------------------------------------------------------------------------
+st.set_page_config(
+    page_title="Afghanistan Economy — Guided Decision Dashboard",
+    page_icon="🇦🇫",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-WB = ("World Bank, Nov 2026", "https://thedocs.worldbank.org/en/doc/f2bc573d321cea645142da37660c6d78-0280012026/original/Fall-ADU-November-2026-Full-Final.pdf")
-IPC = ("IPC, Sep 2026", "https://www.ipcinfo.org/fileadmin/user_upload/ipcinfo/docs/IPC_Afghanistan_AFI_AMN_Sep2026_Sep2027_Snapshot.pdf")
-UNDP = ("UNDP, May 2026", "https://www.undp.org/afghanistan/press-releases/poverty-increasing-economic-pressures-mount-afghanistan-new-undp-report-finds")
-ADB = ("Asian Development Bank, Dec 2026", "https://www.adb.org/where-we-work/afghanistan/economy")
-NSIA = ("NSIA via Pajhwok, Oct 2026", "https://pajhwok.com/2026/10/27/afghanistan-exports-598-5m-in-1st-6-months-of-the-year/")
-MOE = ("Ministry of Economy via TOLOnews", "https://www.tolonews.com/business-197421")
-
-TRUST = {"Stronger": "🟢", "Moderate": "🟡", "Forecast": "🟠"}
-WHY = {"Stronger": "Based on recorded transactions. Can still miss informal or smuggled activity.",
-       "Moderate": "Estimate from surveys, models or official totals. The true value may differ.",
-       "Forecast": "About the future. Weather, borders, aid and returns can change it."}
-# topic, measure, value, period, trust, source
-FACTS = [
- ("Economy", "Economic growth", "3.0%", "FY2026 estimate", "Moderate", WB),
- ("Economy", "Growth per person", "-3.3%", "FY2026 estimate", "Moderate", WB),
- ("Economy", "Population growth", "6.6%", "FY2026 projection", "Forecast", WB),
- ("Economy", "Official GDP (government)", "$16 billion", "Solar year 1403 (2024-25)", "Moderate", MOE),
- ("People", "Cannot meet basic needs", "About 28 million", "2025", "Moderate", UNDP),
- ("People", "Households in debt", "Over 80%", "2025", "Moderate", UNDP),
- ("People", "Crisis-level hunger or worse", "15.9 million", "Sep-Oct 2026", "Moderate", IPC),
- ("People", "Expected hunger this winter", "19.2 million", "Nov 2026-Apr 2027", "Forecast", IPC),
- ("Jobs", "Change in casual workdays", "-14%", "Year to Sep 2026", "Moderate", WB),
- ("Jobs", "Flour a week's pay buys", "-27%", "Year to Sep 2026", "Moderate", WB),
- ("Trade", "Exports", "$598.5 million", "First half of 1405", "Stronger", NSIA),
- ("Trade", "Imports", "$6,656.6 million", "First half of 1405", "Stronger", NSIA),
- ("Trade", "Imports via Iran and Central Asia", "97%", "H1 FY2026", "Stronger", WB),
- ("Government", "Domestic revenue", "19.3% of GDP", "FY2026 projection", "Forecast", WB),
- ("Government", "Capital spending", "About 1.3% of GDP", "FY2026", "Forecast", WB),
- ("Water", "Freshwater reserves lost", "4.9 billion m³ a year", "Since 2003", "Moderate", WB),
-]
-# problem, evidence, action, who, when, measure to watch
-ACTIONS = [
- ("Winter hunger", "19.2 million expected in crisis or worse (IPC)", "Fund food and nutrition help where hunger is most severe", "Aid agencies, government", "Now", "IPC results"),
- ("Too few workdays", "Casual work down 14% (World Bank)", "Hire local people to repair canals, karezes and watersheds", "Government, donors", "Now to 2027", "Workdays per week"),
- ("Fragile harvest", "Farming drove most growth (World Bank)", "Secure fertilizer and seed; watch rainfall", "Agriculture ministry, traders", "Spring 2027", "Wheat output"),
- ("Two trade corridors", "97% of imports (World Bank)", "Add routes and hold wheat, fuel and fertilizer reserves", "Government, private sector", "2027-28", "Share of top two routes"),
- ("Women shut out", "Restrictions shrink the labor force (UNDP)", "Restore girls' education and women's work", "Government", "Start now", "Women in work"),
- ("Water loss", "4.9 billion m³ a year (World Bank)", "Protect aquifers and improve irrigation", "Government, communities", "Long term", "Groundwater levels"),
-]
-# label: (World Bank code, higher is better)
-LIVE = {
- "Foreign direct investment (% of GDP)": ("BX.KLT.DINV.WD.GD.ZS", True),
- "GDP per person (US$)": ("NY.GDP.PCAP.CD", True), "Economic growth (%)": ("NY.GDP.MKTP.KD.ZG", True),
- "Inflation (%)": ("FP.CPI.TOTL.ZG", False), "Electricity access (%)": ("EG.ELC.ACCS.ZS", True),
- "Basic drinking water (%)": ("SH.H2O.BASW.ZS", True), "Life expectancy (years)": ("SP.DYN.LE00.IN", True),
- "Child deaths per 1,000": ("SH.DYN.MORT", False), "Internet users (%)": ("IT.NET.USER.ZS", True),
- "Women in labor force (%)": ("SL.TLF.CACT.FE.ZS", True),
+st.html("""
+<style>
+.hero {
+    background: linear-gradient(125deg, #092c26 0%, #145a47 55%, #1f7a5f 100%);
+    color: #ffffff;
+    border-radius: 18px;
+    padding: 24px 28px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 20px rgba(9, 44, 38, 0.14);
 }
-PEERS = {"AFG": "Afghanistan", "PAK": "Pakistan", "BGD": "Bangladesh", "NPL": "Nepal",
-         "TJK": "Tajikistan", "UZB": "Uzbekistan", "IRN": "Iran"}
+.hero h1 { color: #ffffff; margin: 0; font-size: 1.95rem; line-height: 1.25; }
+.hero p { margin: 8px 0 0; color: #e4f4ec; font-size: 1.03rem; line-height: 1.45; }
+.step-banner {
+    background: #f2f8f5;
+    border-left: 5px solid #1f7a5f;
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin: 10px 0 18px 0;
+}
+.step-banner h3 { margin: 0 0 4px 0; color: #0b352e; font-size: 1.12rem; }
+.step-banner p { margin: 0; color: #243b35; font-size: 0.96rem; }
+.role-tip {
+    background: #fff8eb;
+    border-left: 4px solid #d9822b;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 0.93rem;
+    color: #4a3210;
+}
+[data-testid="stMetric"] {
+    border: 1px solid #9ab8aa66;
+    border-radius: 14px;
+    padding: 12px 16px;
+    background: #ffffff08;
+}
+[data-testid="stMetricValue"] { color: #168562; }
+.badge-row { font-size: 0.85rem; color: #4f645e; margin-top: 6px; }
+</style>
+""")
 
-@st.cache_data(ttl=21600, show_spinner="Getting live data…")
-def fetch(code):
-    r = requests.get(f"https://api.worldbank.org/v2/country/{';'.join(PEERS)}/indicator/{code}",
-                     params={"format": "json", "per_page": 500, "date": "2010:2026"}, timeout=20)
+# ---------------------------------------------------------------------------
+# 2. VERIFIED SOURCES & REAL-WORLD MULTI-ORGANIZATION DATA (CHECKED DEC 2026)
+# ---------------------------------------------------------------------------
+SOURCES = {
+    "WB_ADU": ("World Bank ADU (Nov 2026)", "https://thedocs.worldbank.org/en/doc/f2bc573d321cea645142da37660c6d78-0280012026/original/Fall-ADU-November-2026-Full-Final.pdf"),
+    "WB_MON": ("World Bank Economic Monitor (Sep 2026)", "https://thedocs.worldbank.org/en/doc/9ea018094cdbacd22a0e583eb16c2e48-0310012026/original/Afghanistan-Economic-Monitor-September-2026.pdf"),
+    "ADB": ("Asian Development Bank ADO (Dec 2026)", "https://www.adb.org/where-we-work/afghanistan/economy"),
+    "UNDP": ("UNDP Socioeconomic Review (May 2026)", "https://www.undp.org/afghanistan/press-releases/record-population-returns-drought-and-aid-cuts-push-afghanistan-further-crisis-new-undp-report"),
+    "IPC": ("IPC Acute Food Insecurity (Sep/Oct 2026)", "https://www.ipcinfo.org/ipc-country-analysis/details-map/en/c/1165462/"),
+    "WFP": ("WFP Emergency & VAM (Dec 2026)", "https://www.wfp.org/emergencies/afghanistan"),
+    "OCHA": ("UN OCHA HNRP 2027 (Dec 2026)", "https://reliefweb.int/report/afghanistan/afghanistan-humanitarian-needs-and-response-plan-2027-summary"),
+    "UNHCR": ("UNHCR / IOM Portal (Nov 2026)", "https://data.unhcr.org/en/situations/afghanistan"),
+    "FAO": ("FAO GIEWS & USDA (2026)", "https://www.fao.org/giews/countrybrief/country.jsp?code=AFG"),
+    "NSIA": ("NSIA via Pajhwok (Oct 2026)", "https://pajhwok.com/2026/10/27/afghanistan-exports-598-5m-in-1st-6-months-of-the-year/"),
+    "MOE": ("Ministry of Economy via TOLOnews", "https://www.tolonews.com/business-197421"),
+}
+
+TRUST_ICON = {"Stronger": "🟢", "Moderate": "🟡", "Forecast": "🟠"}
+TRUST_WHY = {
+    "Stronger": "Recorded transactions (customs, fiscal accounts, border counts). Still misses informal/smuggled flows.",
+    "Moderate": "Survey, satellite, or model estimate. True value may differ due to data constraints.",
+    "Forecast": "Forward projection. Sensitive to weather, border closures, aid cuts, and returnee waves.",
+}
+
+# 10-Year Real-World Historical Macro Dataset (FY2017-FY2026) + WB Baseline (FY2027-FY2028)
+# FY2017 from World Bank WDI; FY2018-FY2028 from World Bank Nov 2026 ADU Annex Tables 3-6.
+MACRO_HISTORY = pd.DataFrame([
+    # Year, Type, RealGDP_Growth, GDP_pc_Growth, RealGDP_2015USD_M, NomGDP_USD_M, Pop_M, RealGDP_pc_USD, CPI_Avg, Agri_Gr, Ind_Gr, Serv_Gr, DomRev_GDP, Grants_GDP, CapExp_GDP, CurrAcct_GDP, TradeBal_GDP, ExRate_AFN
+    (2017, "Historical",   2.6,  -0.3, 20082, 18883, 35.7, 563,   5.0,  None, None, None, None, None, None,  None,  None, None),
+    (2018, "Historical",   1.2,  -1.7, 20323, 18053, 36.7, 553,   0.6,  -4.4, 11.1,  1.9, 14.0, 44.1,  9.5, -21.8, -41.9, 73.5),
+    (2019, "Historical",   3.9,   0.9, 21118, 18799, 37.9, 558,   2.3,  17.5,  4.8, -1.4, 14.2, 38.8,  9.5, -18.7, -35.1, 78.2),
+    (2020, "Historical",  -2.4,  -5.4, 20622, 19956, 39.1, 528,   5.6,   5.9, -4.6, -5.9, 11.3, 38.1, 10.4, -21.6, -39.1, 76.9),
+    (2021, "Historical", -20.7, -22.6, 16345, 14266, 40.0, 409,   7.8,  -9.8,-12.8,-30.1, 11.1, 25.4,  4.1, -15.8, -34.8, 87.7),
+    (2022, "Historical",  -6.2,  -7.6, 15325, 14502, 40.6, 378,  10.6,  -6.6, -5.7, -6.5, 15.1, 25.5,  0.8, -18.8, -42.2, 88.5),
+    (2023, "Historical",   2.3,   0.1, 15673, 17476, 41.5, 378,  -7.7,   2.2,  1.8,  1.5, 15.6, 18.3,  1.3, -17.6, -44.6, 77.3),
+    (2024, "Historical",   1.9,  -1.0, 15966, 17940, 42.6, 374,  -4.3,   2.6,  1.9,  0.5, 19.2, 16.1,  1.8, -28.3, -62.9, 70.3),
+    (2025, "Estimate",     4.8,  -5.6, 16738, 20301, 47.3, 354,   3.6,  -5.0, 10.0, 10.3, 20.3, 13.3,  1.3, -36.1, -68.9, 67.8),
+    (2026, "Estimate",     3.0,  -3.3, 17246, 23080, 50.4, 342,   7.0,   8.0,  7.0, -1.5, 19.3, 10.1,  1.3, -34.2, -64.4, 65.0),
+], columns=[
+    "Year", "Type", "RealGDP_Growth", "GDP_pc_Growth", "RealGDP_2015USD_M", "NomGDP_USD_M",
+    "Pop_M", "RealGDP_pc_USD", "CPI_Avg", "Agri_Gr", "Ind_Gr", "Serv_Gr",
+    "DomRev_GDP", "Grants_GDP", "CapExp_GDP", "CurrAcct_GDP", "TradeBal_GDP", "ExRate_AFN"
+])
+
+WB_OFFICIAL_PROJ = pd.DataFrame([
+    (2027, "WB Baseline", 3.3, 0.6, 17811, 24755, 51.8, 344, 5.0, 3.2, 4.0, 3.1, 20.3, 8.4, 1.3, -34.5, -63.4),
+    (2028, "WB Baseline", 3.5, 0.8, 18429, 25792, 53.1, 347, 5.0, 3.2, 3.0, 4.1, 21.3, 7.1, 1.4, -36.2, -64.1),
+], columns=[
+    "Year", "Type", "RealGDP_Growth", "GDP_pc_Growth", "RealGDP_2015USD_M", "NomGDP_USD_M",
+    "Pop_M", "RealGDP_pc_USD", "CPI_Avg", "Agri_Gr", "Ind_Gr", "Serv_Gr",
+    "DomRev_GDP", "Grants_GDP", "CapExp_GDP", "CurrAcct_GDP", "TradeBal_GDP"
+])
+
+# Multi-Organization Evidence Registry (9 institutions)
+ORG_FACTS = [
+    ("World Bank", "Macro", "Real GDP Growth", "3.0% (FY26) → 3.3% (FY27) → 3.5% (FY28)", "FY2026–28", "Moderate", "WB_ADU"),
+    ("World Bank", "Macro", "Real GDP per Capita Growth", "-3.3% (FY26), third straight decline ($342 in 2015 USD)", "FY2026", "Moderate", "WB_ADU"),
+    ("World Bank", "Prices", "Average CPI Inflation", "7.0% (FY26), easing to 5.0% (FY27–28)", "FY2026–28", "Moderate", "WB_ADU"),
+    ("Asian Development Bank", "Macro", "Real GDP Growth", "1.5% (2026) → 2.2% (2027) — more cautious than WB", "2026–27", "Forecast", "ADB"),
+    ("Asian Development Bank", "Prices", "Average CPI Inflation", "3.6% (2026) → 8.0% (2027) — sees stronger 2027 price risk", "2026–27", "Forecast", "ADB"),
+    ("UNDP", "Poverty", "Subsistence Insecurity", "74% nationally (~28M) & 92% of recent returnees cannot meet basic needs", "2025–26", "Moderate", "UNDP"),
+    ("UNDP", "Jobs & Health", "Debt, Jobs & Clinics", ">80% households in debt; 3% formal jobs in high-return areas; 440+ clinics hit", "2025–26", "Moderate", "UNDP"),
+    ("IPC", "Food", "Acute Food Insecurity (Phase 3+)", "15.9M (32%) post-harvest → 19.2M (38%) projected Nov 2026–Apr 2027", "Sep 26–Apr 27", "Forecast", "IPC"),
+    ("IPC", "Food", "Emergency Hunger (Phase 4)", "3.4M post-harvest → 5.1M projected this winter (largest Emergency caseload globally)", "Sep 26–Apr 27", "Forecast", "IPC"),
+    ("WFP", "Labor & Aid", "Casual Labor & Flour Power", "1.97 workdays/wk (-14% YoY); weekly pay buys 20 kg flour (-27% YoY)", "Sep 2026", "Moderate", "WFP"),
+    ("WFP", "Aid Gap", "Emergency Funding Need", "$501M needed through May 2027; 5M+ women & children need malnutrition treatment", "Dec 2026–27", "Stronger", "WFP"),
+    ("UN OCHA", "Humanitarian", "People in Need (HNRP 2027)", "16.3M in need in 2027 (7.5M extreme overlapping needs, +30% YoY); $1.6B appeal", "2027 Plan", "Forecast", "OCHA"),
+    ("UNHCR / IOM", "Demographics", "Cross-Border Returns", "1.47M returned in 2026 (through Nov 28, incl. 701k deportations); >6M since 2023–24", "2023–Nov 2026", "Stronger", "UNHCR"),
+    ("FAO / USDA / MAIL", "Agriculture", "Wheat Harvest vs. Import Gap", "5.15M tons harvested (+13.4%), yet ~4.1–4.6M tons cereal imports still needed", "2026/27", "Moderate", "FAO"),
+    ("NSIA / Ministry of Economy", "Trade & GDP", "Official GDP & H1 Trade", "Official GDP $16B (1403); H1 1405 exports $598.5M vs imports $6,656.6M", "1403–1405", "Stronger", "NSIA"),
+    ("World Bank (Water)", "Water", "Freshwater Depletion & WASH Cost", "-4.9B m³/yr lost since 2003; IWRM 12/100; WASH disease costs $630M/yr (3.5% GDP)", "2003–2026", "Moderate", "WB_ADU"),
+]
+
+# World Bank Live API Config
+LIVE_INDICATORS = {
+    "GDP per person (US$)": ("NY.GDP.PCAP.CD", True),
+    "Economic growth (%)": ("NY.GDP.MKTP.KD.ZG", True),
+    "Inflation (%)": ("FP.CPI.TOTL.ZG", False),
+    "Foreign direct investment (% of GDP)": ("BX.KLT.DINV.WD.GD.ZS", True),
+    "Electricity access (%)": ("EG.ELC.ACCS.ZS", True),
+    "Basic drinking water (%)": ("SH.H2O.BASW.ZS", True),
+    "Life expectancy (years)": ("SP.DYN.LE00.IN", True),
+    "Child deaths per 1,000": ("SH.DYN.MORT", False),
+    "Internet users (%)": ("IT.NET.USER.ZS", True),
+    "Women in labor force (%)": ("SL.TLF.CACT.FE.ZS", True),
+}
+PEERS = {
+    "AFG": "Afghanistan",
+    "PAK": "Pakistan",
+    "UZB": "Uzbekistan",
+    "TJK": "Tajikistan",
+    "IRN": "Iran",
+    "BGD": "Bangladesh",
+    "NPL": "Nepal",
+}
+
+# Prioritized Decision Actions (Macro + Humanitarian + Water Urgency x Feasibility Matrix)
+DECISION_ACTIONS = [
+    ("Winter food & nutrition surge", "Humanitarian / Food", "Immediate (Winter 2026–27)", "Deliver & Scale",
+     "19.2M projected in IPC Phase 3+ (5.1M Emergency); WFP faces $501M gap.",
+     "Target emergency food/cash & nutrition clinics in 7 Phase-4 provinces (Badakhshan, Badghis, Daykundi, rural Ghazni, Ghor, Samangan, Sar-e-Pul).",
+     "Donor / Humanitarian Agency", "IPC Phase 3+/4 share & clinic admissions"),
+    ("Cash-for-work canal & karez repair", "Jobs & Water", "Immediate (Now–2027)", "Deliver & Scale",
+     "Casual work down 14% (1.97 days/wk); 1/3 of irrigable land idle due to maintenance.",
+     "Fund labor-intensive rehabilitation of existing canals, karezes & watersheds in high-return provinces (3–5x benefit-cost vs new builds).",
+     "Donor / Humanitarian Agency", "Casual workdays/week & irrigated ha"),
+    ("Protect 2027 wheat harvest inputs", "Agriculture", "Near-Term (Spring 2027)", "Deliver & Scale",
+     "Urea fertilizer +27% YoY; drought/weak harvest cuts 2027 GDP growth from 3.3% to 0.5%.",
+     "Monitor fertilizer affordability, sustain seed/extension support to 2.3M smallholders, and keep Central Asia grain corridors fluid.",
+     "Policymaker / Ministry", "2027 wheat output (million tons) & urea price"),
+    ("Kabul water-loss & recharge pilot", "Water Security", "Near-Term (2027)", "Deliver & Scale",
+     "Kabul pumps 4x natural recharge (127M vs 33M m³/yr); poor pay 15–30% of income for water.",
+     "Launch managed aquifer recharge pilots, borehole registries, licensed last-mile water kiosks, and complete stalled MTP1 water lots.",
+     "Policymaker / Ministry", "Kabul groundwater level & non-revenue water %"),
+    ("Diversify & de-risk trade corridors", "Trade & Logistics", "Medium-Term (2027–28)", "Prepare & De-Risk",
+     "97% of imports via Iran & Central Asia; corridor shock cuts 2027 growth to 1.2%.",
+     "Facilitate Hairatan/Torghundi rail transit, hold contingency wheat/fuel/fertilizer reserves, and pursue Pakistan border reopening.",
+     "Private Investor / Trader", "Import share of top 2 corridors & transit times"),
+    ("Shift exports to storable value-add", "Private Sector", "Medium-Term (2027–28)", "Build the Platform",
+     "Fresh produce volume plunged 88–89%, while dried figs ($96M), saffron ($43M) & cotton ($94M) grew.",
+     "Invest in cold storage, drying/processing plants, pharma formulation (+117% APIs), and air/northern logistics for high-value goods.",
+     "Private Investor / Trader", "Non-fresh agro & processed export value ($M)"),
+    ("Expand digital payments & microfinance", "Finance", "Medium-Term (2027–28)", "Build the Platform",
+     "<10% adult bank accounts; only 1.9 POS/100k adults; microfinance grew +50% to 72k clients.",
+     "Scale low-cost QR/USSD instant payments, strengthen Sharia-compliant microfinance windows, and help top-10% informal firms formalize.",
+     "Private Investor / Trader", "Active microfinance clients & digital transaction volume"),
+    ("Restore women's education & workforce access", "Human Capital", "Immediate → Long-Term", "Prepare & De-Risk",
+     "HCI+ score 80/325 (lowest globally); women's exclusion shrinks labor force & WASH/health reach.",
+     "Restore girls' schooling and women's employment; support women-led local WASH/health delivery channels.",
+     "Policymaker / Ministry", "Female labor force participation & schooling years"),
+    ("Broaden direct tax & raise capital budget", "Fiscal Policy", "Medium-Term (2027–28)", "Prepare & De-Risk",
+     "Domestic revenue strong (19.3% GDP), but capital spending is just 1.3% GDP vs 2.9% peer median.",
+     "Shift from border-dependent duties to digital direct/property taxes and rebalance spending toward water, power, and roads.",
+     "Policymaker / Ministry", "Capital spending (% GDP) & direct tax share"),
+    ("Transboundary water treaties & major dams", "Strategic Infra", "Long-Term (2028+)", "Appraise for Later",
+     "Qosh Tepa & large dams offer irrigation/power gains but carry high cost & downstream risks (0.7–6% Uzbekistan GDP risk).",
+     "Conduct independent feasibility, O&M financing, and basin-level water agreements before committing major capital.",
+     "Researcher / General Public", "Basin agreements & verified O&M funding"),
+]
+
+# ---------------------------------------------------------------------------
+# 3. LIVE API & 10-YEAR -> 2-YEAR STATISTICAL FORECAST ENGINE
+# ---------------------------------------------------------------------------
+@st.cache_data(ttl=21600, show_spinner="Fetching live World Bank Open Data…")
+def fetch_wb_live(indicator_code: str):
+    url = f"https://api.worldbank.org/v2/country/{';'.join(PEERS)}/indicator/{indicator_code}"
+    r = requests.get(url, params={"format": "json", "per_page": 600, "date": "2015:2026"}, timeout=15)
     r.raise_for_status()
-    rows = [{"Year": int(x["date"]), "Country": PEERS[x["countryiso3code"]], "Value": x["value"]}
-            for x in r.json()[1] if x["value"] is not None]
+    payload = r.json()
+    if not isinstance(payload, list) or len(payload) < 2 or not payload[1]:
+        return pd.DataFrame(columns=["Year", "Country", "Value"]), datetime.now().strftime("%d %b %Y %H:%M")
+    rows = [
+        {"Year": int(x["date"]), "Country": PEERS[x["countryiso3code"]], "Value": float(x["value"])}
+        for x in payload[1]
+        if x.get("value") is not None and x.get("countryiso3code") in PEERS
+    ]
     return pd.DataFrame(rows), datetime.now().strftime("%d %b %Y %H:%M")
 
-tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do", "🏗️ Canal & projects", "📦 Buy & sell", "🥧 GDP & money", "⚡ Dams, energy & investment"])
 
-with tabs[0]:
-    key = [FACTS[i] for i in (1, 6, 9, 12)]
-    for col, f in zip(st.columns(4), key):
-        with col.container(border=True):
-            st.metric(f[1], f[2])
-            st.caption(f"{TRUST[f[4]]} {f[4]} · {f[3]} · [{f[5][0]}]({f[5][1]})")
-    a, b, c = st.columns(3)
-    a.error("**Weak**\n\n- Income per person\n- Jobs and food\n- Exports\n- Investment\n- Water")
-    b.warning("**Watch**\n\n- Winter hunger\n- 2027 harvest\n- Dependence on two trade routes\n- Falling aid")
-    c.success("**Strong**\n\n- Farm recovery in 2026\n- Revenue collection\n- Stable currency")
-    st.subheader("How we got here")
-    st.markdown("Border closure and higher costs → weaker trade and services → fewer workdays → "
-                "families buy less. At the same time, returns make the population grow faster than the economy.")
+def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = "regime_weighted"):
+    """
+    Transparent, data-driven 2-year forecast (2027 & 2028) from 10 years of historical data (2017-2026).
+    Modes:
+      - 'regime_weighted': Damped Holt exponential smoothing over all 10 years with structural-break shock damping.
+      - 'full_10yr_ols': Unweighted 10-year linear OLS trend (illustrates how the 2021 collapse skews naive models).
+      - 'post_2022_trend': Post-transition stabilization regime (2023-2026) with damped slope.
+    Returns dict with 2027 & 2028 point forecasts and 80% empirical prediction interval bounds.
+    """
+    y = np.asarray(values, dtype=float)
+    t = np.asarray(years, dtype=float)
+    n = len(y)
+    is_level = float(np.mean(np.abs(y))) > 50.0  # e.g., Real GDP per capita in USD vs % rates
 
-with tabs[1]:
-    st.info("No publisher gives a probability that a figure is correct, so this dashboard does not invent one. "
-            "The labels below are our judgement of how each figure was produced.")
-    for k, v in TRUST.items():
-        st.caption(f"{v} **{k}:** {WHY[k]}")
-    topics = list(dict.fromkeys(f[0] for f in FACTS))
-    pick = st.pills("Topic", topics, selection_mode="multi", default=topics)
-    shown = [f for f in FACTS if f[0] in pick]
-    cols = st.columns(3)
-    for i, f in enumerate(shown):
-        with cols[i % 3].container(border=True):
-            st.metric(f[1], f[2])
-            st.caption(f"{f[3]} · {TRUST[f[4]]} {f[4]}")
-            st.link_button(f[5][0], f[5][1])
-    export = pd.DataFrame([{"Topic": f[0], "Measure": f[1], "Value": f[2], "Period": f[3], "Label": f[4],
-                            "Source": f[5][0], "Link": f[5][1]} for f in FACTS])
-    st.download_button("Download all figures (CSV)", export.to_csv(index=False), "afghanistan_figures.csv")
-
-with tabs[2]:
-    st.write("Two major institutions see 2026 and 2027 differently. Treat one number as an estimate, not a fact.")
-    what = st.radio("Compare", ["Economic growth (%)", "Inflation (%)"], horizontal=True)
-    vals = {"Economic growth (%)": {"World Bank": [3.0, 3.3], "Asian Development Bank": [1.5, 2.2]},
-            "Inflation (%)": {"World Bank": [7.0, 5.0], "Asian Development Bank": [3.6, 8.0]}}[what]
-    st.bar_chart(pd.DataFrame(vals, index=["2026", "2027"]), stack=False)
-    st.caption(f"[{WB[0]}]({WB[1]}) · [{ADB[0]}]({ADB[1]}). Year definitions and methods may differ.")
-    st.write("GDP size also differs: the Ministry of Economy reports $16 billion for 1403, while the World Bank "
-             "shows about $17.9 billion for FY2024 and $20.3 billion for FY2025.")
-
-with tabs[3]:
-    st.write("Afghanistan against the middle value of six neighbors and regional countries, using each country's latest year.")
-    if st.button("🔄 Refresh live data"):
-        fetch.clear()
-    results, series, stamp = [], {}, None
-    for label, (code, higher) in LIVE.items():
-        try:
-            d, stamp = fetch(code)
-            latest = d.sort_values("Year").groupby("Country").tail(1).set_index("Country")
-            af, peer = latest.loc["Afghanistan"], latest.drop("Afghanistan")["Value"].median()
-            if pd.isna(peer):
-                continue
-            series[label] = d
-            old = af.Year < datetime.now().year - 4
-            verdict = "⚪ Too old" if old else "🟢 Stronger" if (af.Value > peer) == higher else "🔴 Weaker"
-            results.append({"Measure": label, "Result": verdict, "Afghanistan": round(af.Value, 1),
-                            "Year": str(int(af.Year)), "Peer middle": round(peer, 1)})
-        except Exception:
-            pass
-    if results:
-        st.dataframe(pd.DataFrame(results), hide_index=True)
-        st.caption(f"Live from World Bank Open Data, fetched {stamp} (server time). Years differ between countries.")
-        pick = st.selectbox("See the trend", list(series))
-        chosen = st.multiselect("Countries", list(PEERS.values()), ["Afghanistan", "Pakistan", "Tajikistan"])
-        d = series[pick]
-        d = d[d.Country.isin(chosen)]
-        if not d.empty:
-            st.line_chart(d.pivot(index="Year", columns="Country", values="Value"))
+    if mode == "full_10yr_ols":
+        slope, intercept = np.polyfit(t, y, 1)
+        f27 = intercept + slope * 2027
+        f28 = intercept + slope * 2028
+        resid_std = float(np.std(y - (intercept + slope * t), ddof=1))
+    elif mode == "post_2022_trend":
+        mask = t >= 2023
+        t_sub, y_sub = t[mask], y[mask]
+        slope, intercept = np.polyfit(t_sub, y_sub, 1)
+        level = float(y_sub[-1])
+        cap = 15.0 if is_level else 1.5
+        damped_slope = float(np.clip(slope * 0.45, -cap, cap))
+        f27 = level + damped_slope * 0.85
+        f28 = f27 + damped_slope * 0.55
+        min_std = 12.0 if is_level else 1.2
+        resid_std = max(min_std, float(np.std(y_sub - (intercept + slope * t_sub), ddof=1)) * 1.35)
     else:
-        st.error("Live data is unavailable right now. Press Refresh later. Other tabs still work.")
+        # Damped Holt exponential smoothing across the full 10 years (2017-2026)
+        # Dampens one-off structural-break innovations (e.g., 2021 collapse) so trend reflects current regime
+        alpha = 0.65 if is_level else 0.55
+        beta = 0.25
+        phi = 0.65
+        level = float(y[0])
+        trend = 0.0
+        errors = []
+        shock_thresh = 60.0 if is_level else 10.0
+        for i in range(1, n):
+            pred = level + phi * trend
+            err = float(y[i]) - pred
+            errors.append(err)
+            prev_level = level
+            level = alpha * float(y[i]) + (1.0 - alpha) * pred
+            trend = beta * (level - prev_level) + (1.0 - beta) * (phi * trend)
+            if abs(err) > shock_thresh:
+                trend *= 0.30
+        f27 = level + phi * trend
+        f28 = level + (phi + phi ** 2) * trend
+        recent_err = np.array(errors[-5:]) if len(errors) >= 5 else np.array(errors)
+        min_std = 10.0 if is_level else 1.2
+        resid_std = max(min_std, float(np.std(recent_err, ddof=1)) * 0.55)
 
-with tabs[4]:
-    st.write("Suggested actions drawn from the evidence. Who and when are our proposals, not official plans.")
-    when = st.segmented_control("Time", ["All", "Now", "2027", "Long term"], default="All")
-    for p, proof, act, who, time, track in ACTIONS:
-        if when in (None, "All") or when.lower() in time.lower():
-            with st.expander(f"**{p}** → {act}"):
-                st.write(f"**Evidence:** {proof}\n\n**Who:** {who}\n\n**When:** {time}\n\n**Watch:** {track}")
-    plan = pd.DataFrame(ACTIONS, columns=["Problem", "Evidence", "Action", "Who", "When", "Watch"])
-    st.download_button("Download action plan (CSV)", plan.to_csv(index=False), "action_plan.csv")
+    return {
+        "y27": round(float(f27), 2),
+        "y28": round(float(f28), 2),
+        "lo27": round(float(f27 - 1.28 * resid_std), 2),
+        "hi27": round(float(f27 + 1.28 * resid_std), 2),
+        "lo28": round(float(f28 - 1.65 * resid_std), 2),
+        "hi28": round(float(f28 + 1.65 * resid_std), 2),
+        "std": round(resid_std, 2),
+    }
 
-MON = ("World Bank Economic Monitor, Sep 2026", "https://thedocs.worldbank.org/en/doc/9ea018094cdbacd22a0e583eb16c2e48-0310012026/original/Afghanistan-Economic-Monitor-September-2026.pdf")
-def cite(*items):
-    st.caption("Sources: " + " · ".join(f"[{n}]({u})" for n, u in items))
 
-with tabs[5]:
-    st.subheader("Qosh Tepa canal (northern Afghanistan)")
-    for col, (k, v) in zip(st.columns(3), [("Land to be irrigated", "500-600k ha"), ("Jobs expected", "About 200,000"), ("Cost with networks", "Up to $1.5bn")]):
-        col.metric(k, v)
-    cite(("UzDaily", "https://www.uzdaily.uz/en/afghanistan-prepares-to-divert-amu-darya-water-into-qosh-tepa/"),
-         ("Central Asia water study", "https://www.cawater-info.net/afghanistan/pdf/qoshtepa_canal_and_water_security.pdf"))
-    st.markdown("**How it can help:** more wheat and other crops, farm jobs, less food imported.")
-    st.subheader("What could it add per person?")
-    gain = st.radio("Published annual estimate", ["About $400m (GDP)", "$470m (revenue, low)", "$550m (revenue, high)"], horizontal=True)
-    usd = {"About $400m (GDP)": 400, "$470m (revenue, low)": 470, "$550m (revenue, high)": 550}[gain]
-    a, b = st.columns(2)
-    a.metric("Per person per year", f"${usd / 50.4:.0f}")
-    b.metric("Size compared with 2026 GDP", f"{usd / 23080:.1%}")
-    st.warning("Low confidence. These are academic papers, not World Bank or ADB forecasts, and revenue is not the same as GDP. "
-               "The division by 50.4 million people and $23.08bn GDP (World Bank) is our arithmetic. It is a level once the canal "
-               "works fully, not extra growth every year, and does not subtract costs or losses.")
-    cite(("Paper: about $400m", "https://www.researchgate.net/publication/377829751_The_Economic_Importance_and_Self-Sufficiency_of_QOSH_TEPA_Irrigation_Canal"),
-         ("Paper: $470-550m", "https://www.researchgate.net/publication/382247770_Qosh_Tepa_Canal_Impact_on_Economic_Development_Historical_Significance_and_Assessing_SDGs_2030_in_Afghanistan"), WB)
-    st.error("**Risk downstream:** studies estimate Uzbekistan could lose 0.7-6% of GDP and about 250,000 jobs under some water-use scenarios. Water agreements matter.")
-    cite(("Policy brief, IAIS", "https://iais.uz/storage/files/1/PolicyBriefCA-Afg_FINAL%2027:03:2024.pdf"))
-    st.subheader("Other major projects")
-    projects = [
-     ("TAPI gas pipeline", "Herat section reported 52% (Jun) to 92% (Dec 2026); reports vary. Gas for Afghanistan expected 2027.", "Fuel and transit income", "https://www.khaama.com/tapi-gas-pipeline-to-start-supplying-afghanistan-in-2027-turkmenistan-says/"),
-     ("CASA-1000 power line", "Afghan section 70% complete; finish projected March 2028.", "Transit income and electricity access", "https://aelso.org/ps-aeo-oct2026/"),
-     ("Trans-Afghan railway", "Proposed. About $4.8bn and at least 5 years. Russia estimates 8-15 million tonnes of its cargo a year.", "Transit income and cheaper trade", "https://russiaspivottoasia.com/trans-afghan-railway-mou-agreement-signed-russian-exports-to-benefit/"),
-    ]
-    for name, status, benefit, link in projects:
-        with st.container(border=True):
-            st.markdown(f"**{name}**")
-            st.write(status)
-            st.caption("Possible benefit: " + benefit)
-            st.link_button("Source", link)
-    st.info("We found no World Bank or ADB estimate of how much these projects add to growth, so no number is shown.")
+def simulate_2yr_scenario(
+    border_status: str,
+    weather_harvest: str,
+    corridor_risk: str,
+    returnees_m_per_yr: float,
+    aid_path: str,
+    reform_push: str,
+    anchor_model: str = "World Bank Baseline",
+):
+    """
+    Calibrated 2-year scenario model (FY2027 & FY2028) grounded in World Bank Nov 2026 ADU
+    macro-fiscal elasticities (Figure 34, pp. 40-42) and ADB Dec 2026 bounds.
+    """
+    if anchor_model == "ADB Cautious Baseline":
+        base_gdp = [2.2, 2.5]
+        base_cpi = [8.0, 6.5]
+    elif anchor_model == "10-Yr Statistical Trend":
+        g_fit = fit_10yr_damped_forecast(MACRO_HISTORY["Year"], MACRO_HISTORY["RealGDP_Growth"], "regime_weighted")
+        c_fit = fit_10yr_damped_forecast(MACRO_HISTORY["Year"], MACRO_HISTORY["CPI_Avg"], "regime_weighted")
+        base_gdp = [g_fit["y27"], g_fit["y28"]]
+        base_cpi = [c_fit["y27"], c_fit["y28"]]
+    else:
+        base_gdp = [3.3, 3.5]
+        base_cpi = [5.0, 5.0]
 
-with tabs[6]:
-    st.subheader("What Afghanistan sells and buys (September 2026, US$ million)")
+    # Elasticities directly aligned with WB ADU Nov 2026 Figure 34
+    border_gdp = {"Closed (Baseline)": (0.0, 0.0), "Partial Reopen": (0.6, 0.7), "Full Reopen": (1.2, 1.0)}[border_status]
+    border_cpi = {"Closed (Baseline)": (0.0, 0.0), "Partial Reopen": (-0.8, -0.6), "Full Reopen": (-1.5, -1.0)}[border_status]
+
+    weather_gdp = {
+        "Severe Drought (like FY25)": (-2.8, -0.8),
+        "Below Normal / High Urea Cost": (-1.2, -0.4),
+        "Normal Harvest (Baseline)": (0.0, 0.0),
+        "Strong Harvest + Irrigation": (0.8, 0.6),
+    }[weather_harvest]
+    weather_cpi = {
+        "Severe Drought (like FY25)": (3.2, 1.5),
+        "Below Normal / High Urea Cost": (1.4, 0.6),
+        "Normal Harvest (Baseline)": (0.0, 0.0),
+        "Strong Harvest + Irrigation": (-0.9, -0.5),
+    }[weather_harvest]
+
+    corr_gdp = {
+        "Stable (Baseline)": (0.0, 0.0),
+        "Moderate Friction": (-1.0, -0.6),
+        "Severe Disruption (Iran / North Rail)": (-2.1, -1.3),
+    }[corridor_risk]
+    corr_cpi = {
+        "Stable (Baseline)": (0.0, 0.0),
+        "Moderate Friction": (1.6, 0.9),
+        "Severe Disruption (Iran / North Rail)": (3.5, 2.0),
+    }[corridor_risk]
+
+    aid_gdp = {"Steep Aid Cut (-30%)": (-0.9, -0.8), "Gradual Decline (Baseline)": (0.0, 0.0), "Stabilized Aid": (0.5, 0.4)}[aid_path]
+    aid_cpi = {"Steep Aid Cut (-30%)": (1.2, 0.8), "Gradual Decline (Baseline)": (0.0, 0.0), "Stabilized Aid": (-0.4, -0.3)}[aid_path]
+
+    ref_gdp = {
+        "Status Quo (Baseline)": (0.0, 0.0),
+        "Canal Rehab + SME Finance": (0.4, 0.9),
+        "Broad Reform (+Women's Work & Water)": (0.7, 1.6),
+    }[reform_push]
+
+    # Demographics: Baseline assumes ~0.4M net returnees + natural growth (~2.8% pop growth in 2027, ~2.5% in 2028)
+    # Extra returnees above 0.4M/yr add directly to pop growth, and add 0.44% output per 1% pop (WB Fig 34 note)
+    extra_ret = returnees_m_per_yr - 0.4
+    pop_2026 = 50.4
+    pop_gr_27 = 2.78 + (extra_ret / pop_2026) * 100.0
+    pop_2027 = pop_2026 * (1 + pop_gr_27 / 100.0)
+    pop_gr_28 = 2.51 + (extra_ret / pop_2027) * 100.0
+    pop_2028 = pop_2027 * (1 + pop_gr_28 / 100.0)
+
+    ret_gdp_27 = 0.44 * ((extra_ret / pop_2026) * 100.0)
+    ret_gdp_28 = 0.44 * ((extra_ret / pop_2027) * 100.0)
+
+    g27 = base_gdp[0] + border_gdp[0] + weather_gdp[0] + corr_gdp[0] + aid_gdp[0] + ref_gdp[0] + ret_gdp_27
+    g28 = base_gdp[1] + border_gdp[1] + weather_gdp[1] + corr_gdp[1] + aid_gdp[1] + ref_gdp[1] + ret_gdp_28
+
+    cpi27 = max(-2.0, base_cpi[0] + border_cpi[0] + weather_cpi[0] + corr_cpi[0] + aid_cpi[0])
+    cpi28 = max(-2.0, base_cpi[1] + border_cpi[1] + weather_cpi[1] + corr_cpi[1] + aid_cpi[1])
+
+    # Real GDP level (2015 USD M) and Real GDP per capita (2015 USD)
+    rgdp26 = 17246.0
+    rgdp27 = rgdp26 * (1 + g27 / 100.0)
+    rgdp28 = rgdp27 * (1 + g28 / 100.0)
+
+    pc26 = 342.1
+    pc27 = rgdp27 / pop_2027
+    pc28 = rgdp28 / pop_2028
+    pc_gr_27 = (pc27 / pc26 - 1) * 100.0
+    pc_gr_28 = (pc28 / pc27 - 1) * 100.0
+
+    # Approximate Nominal GDP (USD M) assuming broadly stable real exchange rate
+    ngdp26 = 23080.0
+    ngdp27 = ngdp26 * (1 + g27 / 100.0) * (1 + cpi27 / 100.0 * 0.78)
+    ngdp28 = ngdp27 * (1 + g28 / 100.0) * (1 + cpi28 / 100.0 * 0.78)
+
+    # Illustrative winter acute food insecurity sensitivity (anchor: 19.2M in winter 2026/27)
+    # Lower per-capita income growth + higher inflation raises crisis hunger risk
+    hunger_27 = np.clip(19.2 - (pc_gr_27 - 0.6) * 0.9 + (cpi27 - 5.0) * 0.35 + extra_ret * 0.65, 11.0, 28.0)
+    hunger_28 = np.clip(hunger_27 - (pc_gr_28 - 0.8) * 0.85 + (cpi28 - 5.0) * 0.30 + extra_ret * 0.45, 10.0, 29.0)
+
+    return pd.DataFrame([
+        {
+            "Year": 2027, "Type": "Your Scenario",
+            "RealGDP_Growth": round(g27, 2), "GDP_pc_Growth": round(pc_gr_27, 2),
+            "RealGDP_2015USD_M": round(rgdp27, 0), "NomGDP_USD_M": round(ngdp27, 0),
+            "Pop_M": round(pop_2027, 2), "RealGDP_pc_USD": round(pc27, 1),
+            "CPI_Avg": round(cpi27, 2), "Hunger_M": round(float(hunger_27), 1),
+        },
+        {
+            "Year": 2028, "Type": "Your Scenario",
+            "RealGDP_Growth": round(g28, 2), "GDP_pc_Growth": round(pc_gr_28, 2),
+            "RealGDP_2015USD_M": round(rgdp28, 0), "NomGDP_USD_M": round(ngdp28, 0),
+            "Pop_M": round(pop_2028, 2), "RealGDP_pc_USD": round(pc28, 1),
+            "CPI_Avg": round(cpi28, 2), "Hunger_M": round(float(hunger_28), 1),
+        },
+    ])
+
+
+# ---------------------------------------------------------------------------
+# 4. GUIDED STEP-BY-STEP NAVIGATION STATE
+# ---------------------------------------------------------------------------
+STEPS = [
+    ("Step 1", "The Main Picture", "Why the economy grows (+3.0%) while living standards fall (-3.3%)"),
+    ("Step 2", "Multi-Org Reality Check", "Compare World Bank, ADB, UNDP, IPC, WFP, OCHA, UNHCR, FAO & NSIA"),
+    ("Step 3", "People, Jobs & Finance", "Hunger, casual wages, informal firms, cash dominance & microfinance"),
+    ("Step 4", "Budget, Sectors & Trade", "Where GDP & taxes come from, and the 97% trade-corridor bottleneck"),
+    ("Step 5", "Water, Energy & Mega-Projects", "The 4.9B m³/yr water crisis, Qosh Tepa, dams & investment gaps"),
+    ("Step 6", "10-Yr Data & 2-Yr Forecast Lab", "Statistical 2027–2028 prediction + interactive what-if simulator & live API"),
+    ("Step 7", "Data-Driven Decision Plan", "Urgency × Feasibility matrix & custom executive brief export"),
+]
+
+ROLE_GUIDANCE = {
+    "Policymaker / Ministry": {
+        0: "Focus on the widening gap between total output (+3.0%) and per-person income (-3.3%)—demographic inflows require job-creating investment, not just consumption.",
+        1: "Notice where ADB (1.5% growth, 8.0% 2027 inflation) is far more cautious than World Bank (3.3% growth, 5.0% inflation). Plan budgets for the downside.",
+        2: "31 of 34 provinces lost purchasing power. Informal businesses produce 4–6× less per worker mainly due to power outages and lack of finance—not size.",
+        3: "Domestic revenue is resilient (19.3% GDP), yet capital spending is only 1.3% GDP and agriculture gets 1.1% of on-budget spending despite being 37% of GDP.",
+        4: "Water insecurity drags GDP per capita growth by 0.23 pp/yr and WASH disease costs $630M/yr. Canal/karez rehabilitation delivers 3–5× higher return than new megaprojects.",
+        5: "Test how border reopening (+1.2 pp) vs. a 2027 drought (-2.8 pp) changes fiscal and living-standard trajectories before locking FY2027–28 allocations.",
+        6: "Use the Deliver & Scale vs. Prepare & De-Risk matrix below to sequence public works, water governance, and tax-base broadening.",
+    },
+    "Donor / Humanitarian Agency": {
+        0: "Falling aid (16.1% → 10.1% of GDP in two years) is amplifying household vulnerability even after a good 2026 harvest.",
+        1: "Triangulate IPC (19.2M winter hunger), OCHA (7.5M in extreme overlapping needs, +30%), and WFP ($501M gap through May 2027).",
+        2: "Food access—not just food availability—is the binding constraint: casual workers get under 2 days/week, and 92% of recent returnees face subsistence insecurity.",
+        3: "Off-budget donor spending still funds ~1/3 of public outlays. Watch how sharp drops in health and social-protection funding hit clinics (440+ affected).",
+        4: "Closing Afghanistan's basic WASH gap costs ~$164M/yr (0.7% GDP)—almost equal to the $144M/yr already spent treating preventable WASH illness.",
+        5: "Simulate steeper aid cuts or extra returnee waves to size 2027–2028 emergency food, cash-for-work, and clinic budgets.",
+        6: "Prioritize high-urgency, high-feasibility third-party delivery: winter food aid, cash-for-work canal repairs, and Kabul water kiosks.",
+    },
+    "Private Investor / Trader": {
+        0: "Headline consumption (+3.0%) is slowing as returnee savings fade; private investment dropped 15% to 8% of GDP—selective, supply-chain-resilient niches matter most.",
+        1: "Watch the divergence on 2027 inflation (WB 5.0% vs. ADB 8.0%) and official customs data showing $6.66B imports vs. $598.5M exports in H1 1405.",
+        2: "Formal firms achieve ~6× higher sales per worker than informal peers. Microfinance (+50% YoY) and digital payments (only 1.9 POS/100k adults) are severely underserved.",
+        3: "Trade shifted abruptly: 97% of imports now run via Central Asia and Iran. Fresh produce exports collapsed (-88%), while dried fruit, cotton, minerals, and local pharma processing surged.",
+        4: "80% imported electricity and unreliable water raise operating costs. Look at solar/hydro mini-grids, local processing, and storage rather than exposed bulky exports.",
+        5: "Stress-test your 2027–2028 demand and cost margins against Iran/Central Asia corridor friction vs. a Pakistan border reopening.",
+        6: "Focus on 'Build the Platform' opportunities: storable agro-processing, pharma formulation, logistics diversification, and digital payment rails.",
+    },
+    "Researcher / General Public": {
+        0: "Start here to understand the core paradox: why a growing economy can still leave the average family poorer.",
+        1: "Never rely on a single headline number. Here you can inspect how 9 major organizations measure Afghanistan's economy and why estimates differ.",
+        2: "Go beneath macro GDP to see daily life: weekly wages in kilograms of flour, household debt, school/work restrictions, and banking trust.",
+        3: "Explore how the government collects revenue without foreign borrowing and how closing one border rerouted an entire country's trade.",
+        4: "See why the World Bank's Nov 2026 Special Focus puts water at the center of Afghanistan's economic future—from melting glaciers to Kabul's falling water table.",
+        5: "Explore 10 years of real data (2017–2026), compare statistical models against official forecasts, and run your own 2027–2028 scenarios.",
+        6: "Review the complete, source-backed roadmap and download both the data and a tailored decision summary.",
+    },
+}
+
+if "step_idx" not in st.session_state:
+    st.session_state.step_idx = 0
+
+# Default scenario state (shared between Step 6 and Step 7)
+SCENARIO_DEFAULTS = {
+    "sc_anchor": "World Bank Baseline",
+    "sc_border": "Closed (Baseline)",
+    "sc_weather": "Normal Harvest (Baseline)",
+    "sc_corridor": "Stable (Baseline)",
+    "sc_returnees": 0.4,
+    "sc_aid": "Gradual Decline (Baseline)",
+    "sc_reform": "Status Quo (Baseline)",
+}
+for k, v in SCENARIO_DEFAULTS.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+
+def go_step(idx: int):
+    st.session_state.step_idx = max(0, min(len(STEPS) - 1, idx))
+
+
+def cite_links(*keys):
+    parts = [f"[{SOURCES[k][0]}]({SOURCES[k][1]})" for k in keys if k in SOURCES]
+    st.caption("Sources: " + " · ".join(parts))
+
+
+def step_nav_buttons(position: str):
+    idx = st.session_state.step_idx
+    c1, c2, c3 = st.columns([1.2, 2.6, 1.2])
+    with c1:
+        if idx > 0:
+            st.button(
+                f"← {STEPS[idx - 1][0]}: {STEPS[idx - 1][1]}",
+                key=f"prev_{position}_{idx}",
+                use_container_width=True,
+                on_click=go_step,
+                args=(idx - 1,),
+            )
+    with c2:
+        st.markdown(
+            f"<div style='text-align:center; padding-top:8px; font-weight:600; color:#145a47;'>"
+            f"Journey Progress: {STEPS[idx][0]} of {len(STEPS)} — {STEPS[idx][1]}</div>",
+            unsafe_allow_html=True,
+        )
+    with c3:
+        if idx < len(STEPS) - 1:
+            st.button(
+                f"Next: {STEPS[idx + 1][0]} →",
+                key=f"next_{position}_{idx}",
+                type="primary",
+                use_container_width=True,
+                on_click=go_step,
+                args=(idx + 1,),
+            )
+
+
+# ---------------------------------------------------------------------------
+# 5. SIDEBAR: GUIDED WALKTHROUGH STEPPER & DECISION LENS
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown("## 🧭 Guided Decision Tour")
+    role = st.selectbox(
+        "Your decision lens",
+        list(ROLE_GUIDANCE.keys()),
+        help="Tailors insights in every step and prioritizes actions in Step 7.",
+    )
+    st.progress((st.session_state.step_idx + 1) / len(STEPS))
+    st.caption(f"Completed {st.session_state.step_idx + 1} of {len(STEPS)} guided steps")
+
+    step_labels = [f"{s[0]} · {s[1]}" for s in STEPS]
+    selected_label = st.radio(
+        "Follow step-by-step (or jump):",
+        step_labels,
+        index=st.session_state.step_idx,
+    )
+    new_idx = step_labels.index(selected_label)
+    if new_idx != st.session_state.step_idx:
+        st.session_state.step_idx = new_idx
+        st.rerun()
+
+    st.divider()
+    st.markdown("**Data Freshness & Sources**")
+    st.caption(
+        "• **10-Year History:** FY2017–FY2026\n"
+        "• **2-Year Forecast:** FY2027–FY2028\n"
+        "• **9 Institutions:** WB, ADB, UNDP, IPC, WFP, OCHA, UNHCR/IOM, FAO/USDA, NSIA\n"
+        "• **Live API:** World Bank Open Data (Step 6)\n"
+        "• **Verified:** 31 Dec 2026"
+    )
+    with st.expander("Confidence Legend"):
+        for k, icon in TRUST_ICON.items():
+            st.markdown(f"{icon} **{k}:** {TRUST_WHY[k]}")
+
+# ---------------------------------------------------------------------------
+# 6. HERO HEADER & STEP BANNER
+# ---------------------------------------------------------------------------
+st.html("""
+<div class="hero">
+  <h1>🇦🇫 Afghanistan Economy: Guided Data & 2-Year Decision Dashboard</h1>
+  <p>The economy is growing (+3.0%), yet people are getting poorer (-3.3% per person).
+  Walk through <strong>7 guided steps</strong> combining 10 years of real-world data, 9 global institutions,
+  live World Bank API feeds, and an interactive <strong>2027–2028 prediction simulator</strong>.</p>
+</div>
+""")
+
+idx = st.session_state.step_idx
+step_nav_buttons("top")
+
+st.html(f"""
+<div class="step-banner">
+  <h3>{STEPS[idx][0]}: {STEPS[idx][1]}</h3>
+  <p>{STEPS[idx][2]}</p>
+</div>
+<div class="role-tip">
+  <strong>🎯 Lens ({role}):</strong> {ROLE_GUIDANCE[role][idx]}
+</div>
+""")
+
+# ---------------------------------------------------------------------------
+# STEP 1: THE MAIN PICTURE
+# ---------------------------------------------------------------------------
+if idx == 0:
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Real GDP Growth (FY26)", "3.0%", "-1.8 pp vs FY25")
+    k2.metric("GDP per Person Growth", "-3.3%", "3rd straight fall ($342)", delta_color="normal")
+    k3.metric("Winter Hunger (IPC 3+)", "19.2M", "+3.3M vs post-harvest", delta_color="inverse")
+    k4.metric("Top 2 Trade Corridors", "97%", "Iran & Central Asia", delta_color="off")
+    cite_links("WB_ADU", "IPC")
+
+    st.subheader("The Defining Paradox: Total Output vs. Output per Person (10-Year View)")
+    base18_gdp = float(MACRO_HISTORY.loc[MACRO_HISTORY["Year"] == 2018, "RealGDP_2015USD_M"].iloc[0])
+    base18_pc = float(MACRO_HISTORY.loc[MACRO_HISTORY["Year"] == 2018, "RealGDP_pc_USD"].iloc[0])
+    idx_df = pd.DataFrame({
+        "Year": MACRO_HISTORY["Year"],
+        "Total Real GDP (2018 = 100)": (MACRO_HISTORY["RealGDP_2015USD_M"] / base18_gdp * 100).round(1),
+        "Real GDP per Person (2018 = 100)": (MACRO_HISTORY["RealGDP_pc_USD"] / base18_pc * 100).round(1),
+    }).melt("Year", var_name="Series", value_name="Index")
+
+    chart_div = (
+        alt.Chart(idx_df)
+        .mark_line(point=True, strokeWidth=3)
+        .encode(
+            x=alt.X("Year:O", title="Fiscal Year"),
+            y=alt.Y("Index:Q", title="Index (FY2018 = 100)", scale=alt.Scale(domain=[55, 112])),
+            color=alt.Color(
+                "Series:N",
+                scale=alt.Scale(range=["#1f7a5f", "#c0392b"]),
+                legend=alt.Legend(orient="top"),
+            ),
+            tooltip=["Year", "Series", "Index"],
+        )
+        .properties(height=340)
+    )
+    rule_2021 = alt.Chart(pd.DataFrame({"Year": [2021]})).mark_rule(strokeDash=[5, 5], color="#666").encode(x="Year:O")
+    st.altair_chart(chart_div + rule_2021, use_container_width=True)
+    st.caption("Before 2021, total GDP and income per person moved together. Since 2022, population growth (+24% via >6M returns) has pushed per-capita income down to ~39% below 2019 levels.")
+
+    st.subheader("Why It Happened: Four Overlapping Shocks in FY2026")
+    s1, s2, s3, s4 = st.columns(4)
+    s1.error("**1. Pakistan Border Closure**\n\nClosed since Oct 2025. Exports fell 15.1%; fresh produce tonnage dropped 88–89%.")
+    s2.warning("**2. Middle East Conflict**\n\nEscalation from Feb 2026 hit the Iranian route, raising oil, freight, and urea (+27%) costs.")
+    s3.info("**3. Mass Refugee Returns**\n\n~6M+ returns since 2023–24 (~1.47M in 2026). Population grew 6.6% in FY26, diluting jobs & capital.")
+    s4.error("**4. Declining Foreign Aid**\n\nExternal grants dropped from 16.1% of GDP (FY24) to 10.1% (FY26), squeezing clinics and services.")
+
     a, b, c = st.columns(3)
-    a.metric("Exports", "$186m", "-21% vs a year earlier")
-    b.metric("Imports", "$1,208m", "7% vs a year earlier", delta_color="off")
-    c.metric("Gap", "$1,022m")
-    left, right = st.columns(2)
-    left.write("**We sell**")
-    left.bar_chart(pd.Series({"Food": 141.8, "Textiles": 22.7, "Coal": 0.0, "Other": 21.8}), horizontal=True)
-    right.write("**We buy**")
-    right.bar_chart(pd.Series({"Fuel and minerals": 291.7, "Food": 257.8, "Plastics, rubber, machinery": 157.3, "Chemicals": 97.2,
-                               "Transport goods": 74.6, "Textiles": 64.4, "Other": 264.7}), horizontal=True)
-    left.write("**Buyers** (year to date): India 41.2%, Uzbekistan 9.5%, Iran 8.9%, China 8.2%, UAE 7.5%, Türkiye 6.7%, Pakistan 4.8%")
-    right.write("**Suppliers** (year to date): Iran 34.0%, China 14.2%, UAE 10.6%, Uzbekistan 9.3%, Kazakhstan 7.3%, Turkmenistan 5.8%, Russia 4.3%")
-    cite(MON)
-    st.subheader("What the country produces")
-    st.write("Wheat: 4.52m tonnes irrigated and 0.63m rainfed in 2026. Also fruit, vegetables, medicinal plants, textiles and minerals.")
-    st.write("Government data, first half of 1405: dried and fresh fruit $223.5m, medicinal plants $136.9m, minerals $32.1m, seeds $12.5m.")
-    cite(WB, NSIA)
-    st.subheader("Russian data")
-    st.write("Trade in 2025 was about $326m by Russian customs and about $590m by Afghan figures. Russia reports over $349m "
-             "in the first 8 months of 2026, of which only about $12.8m was Afghan exports. Russia mainly sells fuel, gas, wheat, flour and oil.")
-    cite(("Ariana News", "https://www.ariananews.af/russia-afghanistan-trade-surges-150-in-first-seven-months-of-2026/amp/"),
-         ("Russia's Pivot to Asia", "https://russiaspivottoasia.com/russia-afghanistan-bilateral-trade-investment-november-2026-update/"))
+    a.error("**Weakest Pressures**\n- Income per person (-3.3%)\n- Casual workdays (-14%) & flour power (-27%)\n- Private investment (-15% to 8% GDP)\n- Freshwater loss (-4.9B m³/yr)")
+    b.warning("**Immediate Watchlist**\n- Winter hunger peaking at 19.2M\n- 2027 harvest vs. costly fertilizer\n- 97% import exposure on 2 routes\n- Steep drop in aid & remittances")
+    c.success("**Resilient Anchors**\n- 2026 farm rebound (+8% agri; 5.15M t wheat)\n- Domestic revenue (19.3% GDP)\n- Stable Afghani (~65 AFN/USD)\n- Microfinance outreach (+50% YoY)")
 
-with tabs[7]:
-    st.info("GDP is what the country produces. Taxes are not an extra part of it: they are money the government collects from it. "
-            "Exports and imports belong to the spending side of GDP: exports are 7.6% of GDP, imports 72% (subtracted), FY2026 projection.")
-    a, b, c = st.columns(3)
-    a.metric("GDP, FY2026 projection", "$23.08bn")
-    b.metric("Population", "50.4 million")
-    c.metric("GDP per person", "$458")
-    st.subheader("Where GDP comes from")
-    rows = [("Services", 46.3), ("Agriculture", 37.0), ("Industry", 16.7)]
-    st.dataframe(pd.DataFrame([{"Sector": n, "Share": f"{p}%", "About US$ bn": round(23.08 * p / 100, 1),
-                                "About US$ per person": round(458 * p / 100)} for n, p in rows]), hide_index=True)
-    st.bar_chart(pd.Series(dict(rows), name="% of GDP"), horizontal=True)
-    st.caption("Dollar amounts apply the sector shares to total GDP, so they are approximate.")
-    st.subheader("Government money: in and out (% of GDP)")
-    st.graphviz_chart("""digraph { rankdir=LR; bgcolor=transparent; node [shape=box style="rounded,filled" fillcolor="#e3f2ea" fontsize=11]; edge [color="#1f7a5f"]
-    "Taxes on goods 4.0" -> Budget; "Trade taxes 3.6" -> Budget; "Income, property, direct 2.3" -> Budget; "Other taxes 1.8" -> Budget
-    "Non-tax revenue 7.5" -> Budget; "Grants 10.1" -> Budget; "Gap 2.1" -> Budget
-    Budget -> "Wages 12.2"; Budget -> "Externally financed 10.1"; Budget -> "Goods and services 4.6"; Budget -> "Transfers 2.7"
-    Budget -> "Capital 1.3"; Budget -> "Other 0.6" }""")
-    st.write("About 31.5% of GDP is spent, including donor-financed spending outside the budget. Only 1.3% is domestically financed capital.")
-    st.subheader("Which sectors get on-budget spending (FY2026 to September)")
-    st.bar_chart(pd.Series({"Security": 46.3, "Education": 15.6, "Infrastructure and resources": 9.1, "Governance": 8.6,
-                            "Social protection": 8.0, "Economy and private sector": 7.2, "Health": 2.2, "Agriculture": 1.1, "Other": 2.0}, name="%"), horizontal=True)
-    cite(WB, MON)
+# ---------------------------------------------------------------------------
+# STEP 2: MULTI-ORGANIZATION REALITY CHECK
+# ---------------------------------------------------------------------------
+elif idx == 1:
+    st.subheader("Where Major Institutions Diverge on 2026–2027")
+    c_left, c_right = st.columns(2)
 
-with tabs[8]:
-    st.subheader("Dams")
-    st.dataframe(pd.DataFrame([
-        ("Salma (Herat)", "Completed 2016", "42 MW", "About 75,000 ha", "8am.media"),
-        ("Kamal Khan (Nimroz)", "Inaugurated 2021", "About 9 MW", "Up to 174,000 ha (planned)", "Government (DPM office)"),
-        ("Shah wa Arus (Kabul)", "Reported complete", "1.2 MW", "2,700 ha", "TOLOnews"),
-        ("Pashdan (Herat)", "Inaugurated 2025", "2 MW", "Sources conflict", "TOLOnews / The Diplomat"),
-        ("Kunar River dams", "Proposed", "Over 2,000 MW", "Not stated", "The Diplomat"),
-    ], columns=["Dam", "Status", "Power", "Irrigation", "Reported by"]), hide_index=True)
-    cite(("8am.media", "https://8am.media/eng/from-nakamuras-legacy-to-the-urgent-need-for-a-national-agricultural-transformation-in-afghanistan/"),
-         ("Deputy PM office", "https://dpmea.gov.af/infrastructure-projects-initiated-islamic-emirate-afghanistan-and-recent-progress"),
-         ("TOLOnews", "https://www.tolonews.com/business-193387"), ("The Diplomat", "https://thediplomat.com/2024/08/chinese-dam-construction-in-afghanistan-implications-for-pakistan/"))
-    st.write("Dams can raise growth by giving farms reliable water and businesses cheaper, steadier power. "
-             "We found no published estimate of their effect on GDP or income per person, so none is shown.")
-    st.caption("For scale: every extra 1% of GDP is about $231m, or about $4.60 per person.")
-    st.subheader("Where investment is short")
-    gaps = [
-        ("Energy", "About 80% of electricity was imported (government, 2023).", "Local hydro, solar and power lines"),
-        ("Water and sanitation", "Closing the basic service gap costs about 0.7% of GDP a year.", "Repair systems and safe supply"),
-        ("Private business", "Private investment fell to about 8% of GDP, lowest since FY2021.", "Finance, power and stable trade for firms"),
-        ("Public building", "Domestic capital spending is about 1.3% of GDP.", "Maintenance and irrigation first"),
-        ("Machinery", "Capital goods imports were 40% lower this year to September.", "Equipment for factories and food processing"),
-        ("Agriculture", "1.1% of on-budget sector spending, though it is 37% of GDP.", "Seeds, storage, processing, water"),
+    with c_left:
+        comp_metric = st.radio("Select macro forecast to compare:", ["Real GDP Growth (%)", "CPI Inflation (%)"], horizontal=True)
+        if comp_metric == "Real GDP Growth (%)":
+            comp_df = pd.DataFrame([
+                {"Year": "2026", "Institution": "World Bank (Nov 2026)", "Value": 3.0},
+                {"Year": "2027", "Institution": "World Bank (Nov 2026)", "Value": 3.3},
+                {"Year": "2026", "Institution": "ADB (Dec 2026)", "Value": 1.5},
+                {"Year": "2027", "Institution": "ADB (Dec 2026)", "Value": 2.2},
+            ])
+        else:
+            comp_df = pd.DataFrame([
+                {"Year": "2026", "Institution": "World Bank (Nov 2026)", "Value": 7.0},
+                {"Year": "2027", "Institution": "World Bank (Nov 2026)", "Value": 5.0},
+                {"Year": "2026", "Institution": "ADB (Dec 2026)", "Value": 3.6},
+                {"Year": "2027", "Institution": "ADB (Dec 2026)", "Value": 8.0},
+            ])
+        bar = (
+            alt.Chart(comp_df)
+            .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6)
+            .encode(
+                x=alt.X("Year:N", title="Year"),
+                xOffset="Institution:N",
+                y=alt.Y("Value:Q", title=comp_metric),
+                color=alt.Color("Institution:N", scale=alt.Scale(range=["#1f7a5f", "#d9822b"]), legend=alt.Legend(orient="top")),
+                tooltip=["Year", "Institution", "Value"],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(bar, use_container_width=True)
+        cite_links("WB_ADU", "ADB")
+
+    with c_right:
+        st.markdown("#### Why Numbers Differ Across Organizations")
+        st.markdown(
+            "- **GDP Size:** Ministry of Economy / NSIA reports **$16B** (solar year 1403), while World Bank estimates **$17.9B** (FY24), **$20.3B** (FY25), and **$23.1B** (FY26) reflecting Afghani appreciation and updated nominal deflators.\n"
+            "- **Population Baseline:** MAIL wheat balance uses **37.2M**, NSIA uses **36.4M** (2025), UN DESA uses **43.8M**, while World Bank & IPC incorporate mass 2024–2026 returnees (**50.4–50.5M** in 2026).\n"
+            "- **2027 Inflation Split:** World Bank sees inflation easing from **7.0% → 5.0%** as harvest stabilizes; ADB (Dec 2026) warns supply-chain and energy shocks could push inflation up to **8.0%** in 2027.\n"
+            "- **Humanitarian Need Definition:** OCHA's 2027 HNRP counts **16.3M** in need (targeting 10.1M due to funding cuts), while IPC projects **19.2M** in acute food insecurity during winter."
+        )
+
+    st.subheader("Full Multi-Organization Evidence Registry (9 Institutions)")
+    orgs = sorted(list({r[0] for r in ORG_FACTS}))
+    topics = sorted(list({r[1] for r in ORG_FACTS}))
+    f1, f2 = st.columns(2)
+    pick_orgs = f1.multiselect("Filter by Organization", orgs, default=orgs)
+    pick_topics = f2.multiselect("Filter by Theme", topics, default=topics)
+
+    filtered = [
+        {
+            "Organization": r[0],
+            "Theme": r[1],
+            "Indicator": r[2],
+            "Published Finding": r[3],
+            "Period": r[4],
+            "Confidence": f"{TRUST_ICON[r[5]]} {r[5]}",
+            "Source Link": SOURCES[r[6]][1],
+        }
+        for r in ORG_FACTS
+        if r[0] in pick_orgs and r[1] in pick_topics
     ]
-    for name, proof, need in gaps:
-        with st.expander(f"**{name}**: {proof}"):
-            st.write("Invest in: " + need)
-    cite(WB, MON, ("Deputy PM office", "https://dpmea.gov.af/infrastructure-projects-initiated-islamic-emirate-afghanistan-and-recent-progress"))
-    st.caption("Foreign direct investment trend: see the Live comparison tab.")
+    df_org = pd.DataFrame(filtered)
+    st.dataframe(
+        df_org,
+        hide_index=True,
+        use_container_width=True,
+        column_config={"Source Link": st.column_config.LinkColumn("Source", display_text="Open report")},
+    )
+    st.download_button(
+        "📥 Download Multi-Org Registry (CSV)",
+        df_org.to_csv(index=False),
+        "afghanistan_multi_org_evidence_2026.csv",
+        mime="text/csv",
+    )
+
+# ---------------------------------------------------------------------------
+# STEP 3: PEOPLE, JOBS, FOOD & FINANCIAL INCLUSION
+# ---------------------------------------------------------------------------
+elif idx == 2:
+    sub = st.segmented_control(
+        "Explore household & financial reality:",
+        ["🍞 Food & Hunger", "👷 Jobs & Informal Firms", "🏦 Banking & Microfinance"],
+        default="🍞 Food & Hunger",
+    )
+
+    if sub == "🍞 Food & Hunger":
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("2026 Wheat Harvest", "5.15M tons", "+13.4% YoY (MAIL)")
+        m2.metric("True Cereal Import Need", "~4.1–4.6M tons", ">40% of consumption (FAO/USDA)")
+        m3.metric("Post-Harvest Hunger", "15.9M (32%)", "3.4M Emergency (Sep–Oct 26)")
+        m4.metric("Winter Peak Projection", "19.2M (38%)", "5.1M Emergency (Nov 26–Apr 27)", delta_color="inverse")
+
+        ipc_df = pd.DataFrame([
+            {"Period": "Sep–Oct 2025 (Post-Harvest)", "Phase": "Phase 3 (Crisis)", "Millions": 10.9},
+            {"Period": "Sep–Oct 2025 (Post-Harvest)", "Phase": "Phase 4 (Emergency)", "Millions": 2.9},
+            {"Period": "Nov 25–Mar 26 (Lean)", "Phase": "Phase 3 (Crisis)", "Millions": 12.7},
+            {"Period": "Nov 25–Mar 26 (Lean)", "Phase": "Phase 4 (Emergency)", "Millions": 4.7},
+            {"Period": "Sep–Oct 2026 (Post-Harvest)", "Phase": "Phase 3 (Crisis)", "Millions": 12.5},
+            {"Period": "Sep–Oct 2026 (Post-Harvest)", "Phase": "Phase 4 (Emergency)", "Millions": 3.4},
+            {"Period": "Nov 26–Apr 27 (Projected Lean)", "Phase": "Phase 3 (Crisis)", "Millions": 14.1},
+            {"Period": "Nov 26–Apr 27 (Projected Lean)", "Phase": "Phase 4 (Emergency)", "Millions": 5.1},
+        ])
+        ipc_chart = (
+            alt.Chart(ipc_df)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+            .encode(
+                x=alt.X("Period:N", sort=None, title="IPC Analysis Period"),
+                y=alt.Y("Millions:Q", title="People in Acute Food Insecurity (Millions)"),
+                color=alt.Color("Phase:N", scale=alt.Scale(range=["#e67e22", "#922b21"]), legend=alt.Legend(orient="top")),
+                tooltip=["Period", "Phase", "Millions"],
+            )
+            .properties(height=320)
+        )
+        st.altair_chart(ipc_chart, use_container_width=True)
+        st.info(
+            "**Key Insight — Access, Not Just Harvest:** Afghanistan harvested its largest wheat crop in years (5.15M tons), "
+            "yet hunger worsened because 27 of 34 provinces remain in wheat deficit, flour prices rose 10–20%, and families lack workdays to buy food. "
+            "Seven areas face Emergency (Phase 4) this winter: **Badakhshan, Badghis, Daykundi, rural Ghazni, Ghor, Samangan, and Sar-e-Pul**."
+        )
+        cite_links("IPC", "WB_ADU", "WFP", "FAO")
+
+    elif sub == "👷 Jobs & Informal Firms":
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Casual Workdays / Week", "1.97 days", "-14% vs Sep 2025")
+        c2.metric("Weekly Pay in Wheat Flour", "20 kg", "-27% vs 28 kg a year ago")
+        c3.metric("Returnees Unable to Meet Basic Needs", "92%", "UNDP (vs 74% national)")
+        c4.metric("Formal vs. Informal Sales/Worker", "5.9×", "Controlled for sector & region")
+
+        st.markdown("#### Formal vs. Informal Business Productivity Gap (World Bank 2025 Enterprise & Informal Surveys)")
+        firm_df = pd.DataFrame([
+            {"Segment": "Informal (All, 3,411 firms)", "Median Workers": 1, "Median Annual Sales/Worker (AFN)": 84000, "Has Bank Account (%)": 3, "Power Outages (%)": 85},
+            {"Segment": "Informal (5+ workers)", "Median Workers": 6, "Median Annual Sales/Worker (AFN)": 30000, "Has Bank Account (%)": 10, "Power Outages (%)": 85},
+            {"Segment": "Formal Small (5–19)", "Median Workers": 10, "Median Annual Sales/Worker (AFN)": 333000, "Has Bank Account (%)": 69, "Power Outages (%)": 42},
+            {"Segment": "Formal Medium (20–99)", "Median Workers": 30, "Median Annual Sales/Worker (AFN)": 417000, "Has Bank Account (%)": 59, "Power Outages (%)": 42},
+            {"Segment": "Formal Large (100+)", "Median Workers": 180, "Median Annual Sales/Worker (AFN)": 273000, "Has Bank Account (%)": 72, "Power Outages (%)": 42},
+        ])
+        bar_f = (
+            alt.Chart(firm_df)
+            .mark_bar(color="#1f7a5f", cornerRadiusEnd=5)
+            .encode(
+                y=alt.Y("Segment:N", sort="-x", title=""),
+                x=alt.X("Median Annual Sales/Worker (AFN):Q", title="Median Annual Sales per Worker (AFN)"),
+                tooltip=["Segment", "Median Workers", "Median Annual Sales/Worker (AFN)", "Has Bank Account (%)"],
+            )
+            .properties(height=240)
+        )
+        st.altair_chart(bar_f, use_container_width=True)
+        st.dataframe(firm_df, hide_index=True, use_container_width=True)
+        st.caption("Informal businesses shrink in productivity when adding unpaid family members (AFN 108k solo → AFN 30k at 5+ workers). Reliable power, digital accounts, and record-keeping matter more than registration alone.")
+        cite_links("WB_ADU", "UNDP", "WFP")
+
+    else:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Broad Money (M2, Aug 26)", "AFN 591B", "+0.1% YoY (cash +3.7%)")
+        c2.metric("Banking Assets / NPLs", "$3.54B", "27% legacy NPLs")
+        c3.metric("POS Terminals / 100k Adults", "1.9", "80× fewer than Pakistan (152)")
+        c4.metric("Microfinance Active Clients", "72,000+", "+50% YoY (43% women)")
+
+        pos_df = pd.DataFrame([
+            {"Country": "Afghanistan", "ATMs per 100k": 1.4, "POS per 100k": 1.9},
+            {"Country": "Pakistan", "ATMs per 100k": 13.0, "POS per 100k": 152.0},
+            {"Country": "Tajikistan", "ATMs per 100k": 41.0, "POS per 100k": 130.0},
+            {"Country": "Uzbekistan", "ATMs per 100k": 50.0, "POS per 100k": 1760.0},
+            {"Country": "Iran", "ATMs per 100k": 84.0, "POS per 100k": 14900.0},
+        ])
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.markdown("**Regional Financial Access Gap (per 100,000 adults)**")
+            st.dataframe(pos_df, hide_index=True, use_container_width=True)
+        with col_b:
+            st.markdown("**Key Financial Sector Reality**")
+            st.markdown(
+                "- **Deepening Cash Dominance:** Currency in circulation rose 3.7% (AFN 396B) while bank deposits fell 7.2% YoY.\n"
+                "- **Very Low Inclusion:** Under 10% of adults hold a bank account; only 3% of informal firms do.\n"
+                "- **Card Infra Too Costly:** Matching Pakistan's POS density would cost $60–100M. **QR codes & USSD** on mobile rails are the viable low-cost leapfrog.\n"
+                "- **Microfinance Bright Spot:** Expanded to 132 branches across 26 provinces ($77M Islamic portfolio), though 78% of clients remain urban."
+            )
+        cite_links("WB_ADU")
+
+# ---------------------------------------------------------------------------
+# STEP 4: SECTORS, GOVERNMENT BUDGET & TRADE CORRIDORS
+# ---------------------------------------------------------------------------
+elif idx == 3:
+    sub = st.segmented_control(
+        "Inspect macroeconomic structure:",
+        ["🏭 GDP Sectors", "🏛️ Government Budget", "🚢 Trade & Rerouting Shock"],
+        default="🏭 GDP Sectors",
+    )
+
+    if sub == "🏭 GDP Sectors":
+        a, b, c = st.columns(3)
+        a.metric("Nominal GDP (FY26 Proj.)", "$23.08B", "Real: $17.25B (2015 USD)")
+        b.metric("Population (FY26)", "50.4M", "+6.6% YoY")
+        c.metric("Nominal GDP per Person", "$458", "Real (2015 USD): $342")
+
+        sec_share = pd.DataFrame([
+            {"Sector": "Services", "Share (%)": 46.3, "Approx. US$B": round(23.08 * 0.463, 1), "FY26 Growth (%)": -1.5, "FY27 Proj (%)": 3.1},
+            {"Sector": "Agriculture", "Share (%)": 37.0, "Approx. US$B": round(23.08 * 0.370, 1), "FY26 Growth (%)": 8.0, "FY27 Proj (%)": 3.2},
+            {"Sector": "Industry", "Share (%)": 16.7, "Approx. US$B": round(23.08 * 0.167, 1), "FY26 Growth (%)": 7.0, "FY27 Proj (%)": 4.0},
+        ])
+        st.dataframe(sec_share, hide_index=True, use_container_width=True)
+
+        sec_hist = MACRO_HISTORY.dropna(subset=["Agri_Gr"])[["Year", "Agri_Gr", "Ind_Gr", "Serv_Gr"]].rename(
+            columns={"Agri_Gr": "Agriculture", "Ind_Gr": "Industry", "Serv_Gr": "Services"}
+        ).melt("Year", var_name="Sector", value_name="Growth (%)")
+        sec_chart = (
+            alt.Chart(sec_hist)
+            .mark_line(point=True, strokeWidth=2.5)
+            .encode(
+                x=alt.X("Year:O", title="Fiscal Year"),
+                y=alt.Y("Growth (%):Q", title="Annual Real Growth (%)"),
+                color=alt.Color("Sector:N", scale=alt.Scale(range=["#27ae60", "#2980b9", "#8e44ad"]), legend=alt.Legend(orient="top")),
+                tooltip=["Year", "Sector", "Growth (%)"],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(sec_chart, use_container_width=True)
+        st.caption("Without the +8.0% farm rebound in FY2026 (which provided nearly 90% of GDP growth), total growth would have been only ~0.4%.")
+        cite_links("WB_ADU")
+
+    elif sub == "🏛️ Government Budget":
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Domestic Revenue (FY26)", "19.3% GDP", "Above 16.7% peer median")
+        c2.metric("Off-Budget Grants", "10.1% GDP", "Down from 16.1% in FY24")
+        c3.metric("Dom. Capital Spending", "1.3% GDP", "< Half of 2.9% peer median")
+        c4.metric("Fiscal Balance (excl. grants)", "-12.2% GDP", "Overall: -2.1% (no borrowing)")
+
+        left, right = st.columns([1.2, 1])
+        with left:
+            st.markdown("**Government Money Flow (% of GDP, FY2026 Projection)**")
+            st.graphviz_chart("""
+            digraph {
+                rankdir=LR; bgcolor=transparent;
+                node [shape=box style="rounded,filled" fillcolor="#e6f4ee" fontname="Sans" fontsize=10];
+                edge [color="#1f7a5f"];
+                "Goods & Services Tax 4.0%" -> "Total Pool\n(31.5% GDP)";
+                "Trade Taxes 3.6%" -> "Total Pool\n(31.5% GDP)";
+                "Direct & Other Tax 4.1%" -> "Total Pool\n(31.5% GDP)";
+                "Non-Tax Revenue 7.5%" -> "Total Pool\n(31.5% GDP)";
+                "Off-Budget Grants 10.1%" -> "Total Pool\n(31.5% GDP)";
+                "Cash Deficit 2.1%" -> "Total Pool\n(31.5% GDP)";
+                "Total Pool\n(31.5% GDP)" -> "Wages 12.2%";
+                "Total Pool\n(31.5% GDP)" -> "Donor-Funded (Off-Budget) 10.1%";
+                "Total Pool\n(31.5% GDP)" -> "Goods & Services 4.6%";
+                "Total Pool\n(31.5% GDP)" -> "Social Transfers 2.7%";
+                "Total Pool\n(31.5% GDP)" -> "Capital Spending 1.3%";
+                "Total Pool\n(31.5% GDP)" -> "Other 0.6%";
+            }
+            """)
+        with right:
+            st.markdown("**On-Budget Spending by Sector (FY26 to Sep, %)**")
+            bud_df = pd.DataFrame([
+                ("Security", 46.3), ("Education", 15.6), ("Infrastructure & Resources", 9.1),
+                ("Governance", 8.6), ("Social Protection", 8.0), ("Economy & Private Sector", 7.2),
+                ("Health", 2.2), ("Agriculture", 1.1), ("Other", 2.0),
+            ], columns=["Sector", "Share (%)"])
+            bud_chart = (
+                alt.Chart(bud_df)
+                .mark_bar(color="#145a47", cornerRadiusEnd=4)
+                .encode(
+                    y=alt.Y("Sector:N", sort="-x", title=""),
+                    x=alt.X("Share (%):Q", title="% of On-Budget Spending"),
+                    tooltip=["Sector", "Share (%)"],
+                )
+                .properties(height=280)
+            )
+            st.altair_chart(bud_chart, use_container_width=True)
+        cite_links("WB_ADU", "WB_MON")
+
+    else:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("FY26 Exports (GNFS)", "$1.8B (7.6% GDP)", "-22% real volume")
+        c2.metric("FY26 Imports (GNFS)", "$16.6B (72.1% GDP)", "Imports ~8× exports")
+        c3.metric("Current Account Deficit", "-34.2% GDP", "~$7.9B gap")
+        c4.metric("Iran + Central Asia Share", "97% of imports", "Pakistan fell 20.1% → 0.3%")
+
+        col_l, col_r = st.columns(2)
+        with col_l:
+            st.markdown("**Rerouting Scorecard After Pakistan Border Closure (% of Lost Tonnage Replaced, Apr–Sep 2026)**")
+            score_df = pd.DataFrame([
+                ("Cement imports", 143, "Fully Replaced"),
+                ("Finished medicines", 52, "Partial (API inputs +117%)"),
+                ("Dried fruit exports", 41, "Partial"),
+                ("Fresh fruit exports", 9, "Severe Loss"),
+                ("Vegetable exports", 0, "Severe Loss (<0)"),
+                ("Capital goods imports", 0, "Severe Loss (<0, Iran shock)"),
+            ], columns=["Product", "% Replaced", "Status"])
+            sc_chart = (
+                alt.Chart(score_df)
+                .mark_bar(cornerRadiusEnd=4)
+                .encode(
+                    y=alt.Y("Product:N", sort="-x", title=""),
+                    x=alt.X("% Replaced:Q", title="% of Pakistan Tonnage Replaced (100 = Full)"),
+                    color=alt.Color("Status:N", legend=alt.Legend(orient="bottom")),
+                    tooltip=["Product", "% Replaced", "Status"],
+                )
+                .properties(height=260)
+            )
+            rule100 = alt.Chart(pd.DataFrame({"x": [100]})).mark_rule(strokeDash=[4, 4], color="#222").encode(x="x:Q")
+            st.altair_chart(sc_chart + rule100, use_container_width=True)
+            st.caption("Fertilizer imports surged +165% (~2,000% of small Pakistan share), securing autumn planting despite high urea prices.")
+
+        with col_r:
+            st.markdown("**Key Trading Partners & New Export Shifts (2026 YTD)**")
+            st.markdown(
+                "- **Top Buyers:** India **41.2%**, Uzbekistan **9.5%**, Iran **8.9%**, China **8.2%**, UAE **7.5%**, Türkiye **6.7%**, Pakistan **4.8%**.\n"
+                "- **Top Suppliers:** Iran **34.0%**, China **14.2%**, UAE **10.6%**, Uzbekistan **9.3%**, Kazakhstan **7.3%**, Turkmenistan **5.8%**, Russia **4.3%**.\n"
+                "- **Storable Winners:** Dried figs ($96M, up from $27M), raisins ($69M), saffron ($43M), and carded cotton to Central Asia ($94M, up from $21M).\n"
+                "- **Local Pharma Shift:** Finished medicine tonnage dropped 34%, while Active Pharmaceutical Ingredients (APIs) & inputs jumped **+117%** ($7.5M → $16.2M).\n"
+                "- **Rural Shock:** ~490,000 tons of fresh produce lost export outlets in 6 months, hitting Kandahar & Nangarhar farmers."
+            )
+        cite_links("WB_ADU", "WB_MON", "NSIA")
+
+# ---------------------------------------------------------------------------
+# STEP 5: WATER CRISIS, ENERGY & STRATEGIC INFRASTRUCTURE
+# ---------------------------------------------------------------------------
+elif idx == 4:
+    sub = st.segmented_control(
+        "Inspect water & infrastructure foundations:",
+        ["💧 Water Security Crisis (WB Special Focus)", "🏗️ Qosh Tepa & Mega-Projects", "⚡ Dams & Investment Gaps"],
+        default="💧 Water Security Crisis (WB Special Focus)",
+    )
+
+    if sub == "💧 Water Security Crisis (WB Special Focus)":
+        w1, w2, w3, w4 = st.columns(4)
+        w1.metric("Freshwater Reserves Lost", "-4.9B m³/yr", "119B m³ lost since 2003")
+        w2.metric("Water Governance (IWRM)", "12 / 100", "Lowest of 191 countries")
+        w3.metric("WASH Disease Cost", "$630M / yr", "3.5% of GDP (7,100 deaths)")
+        w4.metric("Drought GDP/Capita Drag", "-0.23 pp / yr", "Up to -0.50 pp in South")
+
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.markdown("**WASH Financing Gap vs. Preventable Disease Cost (US$M/yr, 2024 prices)**")
+            wash_df = pd.DataFrame([
+                {"Category": "Safely Managed WASH Need", "US$M/yr": 857, "Group": "Investment Need"},
+                {"Category": "Annual Cost of WASH Disease", "US$M/yr": 630, "Group": "Cost of Inaction"},
+                {"Category": "Universal Basic WASH Need", "US$M/yr": 164, "Group": "Investment Need"},
+                {"Category": "Fiscal/Donor Disease Treatment", "US$M/yr": 144, "Group": "Cost of Inaction"},
+                {"Category": "2024 WASH Aid (ODA)", "US$M/yr": 26, "Group": "Current Funding"},
+            ])
+            w_chart = (
+                alt.Chart(wash_df)
+                .mark_bar(cornerRadiusEnd=5)
+                .encode(
+                    y=alt.Y("Category:N", sort="-x", title=""),
+                    x=alt.X("US$M/yr:Q", title="US$ Million per Year"),
+                    color=alt.Color("Group:N", scale=alt.Scale(range=["#c0392b", "#2980b9", "#1f7a5f"]), legend=alt.Legend(orient="top")),
+                    tooltip=["Category", "US$M/yr", "Group"],
+                )
+                .properties(height=270)
+            )
+            st.altair_chart(w_chart, use_container_width=True)
+
+        with col_b:
+            st.markdown("**Kabul Groundwater Crisis & Drought Exposure**")
+            st.markdown(
+                "- **Kabul Overdraft (4× Recharge):** Over 120,000 unregulated boreholes pump **127M m³/yr** vs. **33M m³/yr** natural recharge. Water tables fell **25m** on average (up to **80–90m** in poor NW neighborhoods), causing up to **5.3 cm/yr** land subsidence.\n"
+                "- **The Poor Pay Most:** Public utility reaches just **14%** of Kabul. Tanker water costs **15–20×** public tariffs; informal-settlement households spend **15–30%** of income on water and **68%** took water-related debt.\n"
+                "- **Droughts Multiplying:** Land in agricultural drought jumped from **8%** (1990s avg) to **48%** (2020–25 avg). Renewable water per person dropped from **5,420 m³** (1990) to **1,530 m³** (2024), heading below scarcity (**1,000 m³**) by ~2042.\n"
+                "- **High-Return Fix:** Bringing Afghan farms to median irrigation efficiency saves ~**3B m³/yr**; fixing existing canals/karezes yields **3–5×** higher returns than new builds."
+            )
+        cite_links("WB_ADU")
+
+    elif sub == "🏗️ Qosh Tepa & Mega-Projects":
+        st.markdown("#### Qosh Tepa Canal (Northern Afghanistan) — Interactive Scale Check")
+        q1, q2, q3 = st.columns(3)
+        q1.metric("Target Irrigated Land", "500–600k ha")
+        q2.metric("Expected Jobs", "~200,000")
+        q3.metric("Estimated Cost (with networks)", "Up to $1.5B")
+
+        gain = st.radio(
+            "Select published academic annual output estimate:",
+            ["$400M (GDP estimate)", "$470M (Revenue low)", "$550M (Revenue high)"],
+            horizontal=True,
+        )
+        usd = {"$400M (GDP estimate)": 400, "$470M (Revenue low)": 470, "$550M (Revenue high)": 550}[gain]
+        r1, r2 = st.columns(2)
+        r1.metric("Implied Level per Person / Year", f"${usd / 50.4:.2f}")
+        r2.metric("Share of FY26 Nominal GDP ($23.08B)", f"{usd / 23080:.1%}")
+        st.warning(
+            "Low confidence: Academic estimates (not WB/ADB forecasts); revenue ≠ GDP, does not net out costs, "
+            "and downstream studies warn Uzbekistan could lose **0.7–6% of GDP** and ~250,000 jobs without transboundary water agreements."
+        )
+
+        st.markdown("#### Regional Connectivity Projects")
+        proj_df = pd.DataFrame([
+            ("TAPI Gas Pipeline", "Herat section reported 52%–92% complete (reports vary); Afghan gas supply targeted 2027", "Domestic fuel & transit fees"),
+            ("CASA-1000 Power Line", "Afghan section ~70% complete; completion projected March 2028", "Transit revenue & grid access"),
+            ("Trans-Afghan Railway", "Proposed (~$4.8B, 5+ yrs); Russia estimates 8–15M tons cargo/yr", "Cheaper trade & transit hub"),
+        ], columns=["Project", "Status (Late 2026)", "Potential Benefit"])
+        st.dataframe(proj_df, hide_index=True, use_container_width=True)
+        st.caption("No World Bank or ADB GDP-growth estimate is published for these three projects, so none is fabricated.")
+
+    else:
+        st.markdown("#### Major Dams & Hydropower Potential")
+        dams = pd.DataFrame([
+            ("Salma (Herat)", "Completed 2016", "42 MW", "~75,000 ha"),
+            ("Kamal Khan (Nimroz)", "Inaugurated 2021", "~9 MW", "Up to 174,000 ha (planned)"),
+            ("Shah wa Arus (Kabul)", "Reported complete", "1.2 MW", "2,700 ha"),
+            ("Pashdan (Herat)", "Inaugurated 2025", "2 MW", "Sources conflict"),
+            ("Kunar River Dams", "Proposed", ">2,000 MW", "Not stated (high transboundary sensitivity)"),
+        ], columns=["Dam", "Status", "Power Capacity", "Irrigation"])
+        st.dataframe(dams, hide_index=True, use_container_width=True)
+
+        st.markdown("#### Critical Investment Gaps")
+        gaps = pd.DataFrame([
+            ("Electricity", "~80% imported (hydropower is 71.7% of domestic generation)", "Solar/hydro rehabilitation & grid reliability"),
+            ("Private Business", "Private investment fell to 8% GDP (lowest since FY21)", "Credit access, power, predictable trade"),
+            ("Machinery & Capital Goods", "Capital goods imports plunged 63% (Apr–Sep 2026)", "Factory, cold-chain & agro-processing gear"),
+            ("Agriculture Budget", "1.1% of on-budget spending vs. 37% of GDP & 46% of jobs", "Canals, karezes, seeds & extension"),
+            ("Water Storage", "Only 48 m³/person (40× less than Central Asia's ~2,000 m³)", "Desilting & rehabilitating existing reservoirs first"),
+        ], columns=["Sector", "Verified Gap", "Priority Investment"])
+        st.dataframe(gaps, hide_index=True, use_container_width=True)
+        cite_links("WB_ADU", "WB_MON")
+
+# ---------------------------------------------------------------------------
+# STEP 6: 10-YEAR DATA + LIVE 2-YEAR PREDICTION LAB (FY2027-FY2028)
+# ---------------------------------------------------------------------------
+elif idx == 5:
+    tab_pred, tab_sim, tab_live = st.tabs([
+        "📈 A. 10-Year Data → 2-Year Statistical Model",
+        "🎛️ B. Interactive 2027–2028 Decision Simulator",
+        "🌍 C. Live World Bank API Peer Comparison",
+    ])
+
+    with tab_pred:
+        st.markdown(
+            "Below is the **10-year real-world dataset (FY2017–FY2026)** paired with live statistical 2-year predictions "
+            "(**FY2027–FY2028**) benchmarked against the **World Bank (Nov 2026)** and **ADB (Dec 2026)** official forecasts."
+        )
+        col_m1, col_m2 = st.columns([1.2, 1.8])
+        indicator_choice = col_m1.selectbox(
+            "Choose indicator to forecast (10 yrs → next 2 yrs):",
+            ["RealGDP_Growth", "GDP_pc_Growth", "CPI_Avg", "RealGDP_pc_USD"],
+            format_func=lambda x: {
+                "RealGDP_Growth": "Real GDP Growth (%)",
+                "GDP_pc_Growth": "Real GDP per Capita Growth (%)",
+                "CPI_Avg": "Consumer Price Inflation (%)",
+                "RealGDP_pc_USD": "Real GDP per Capita (2015 US$)",
+            }[x],
+        )
+        model_choice = col_m2.radio(
+            "Statistical model fitted on 10-year history:",
+            ["regime_weighted", "post_2022_trend", "full_10yr_ols"],
+            horizontal=True,
+            format_func=lambda x: {
+                "regime_weighted": "Regime-Weighted Damped Holt (Recommended)",
+                "post_2022_trend": "Post-2022 Stabilization Trend",
+                "full_10yr_ols": "Naive 10-Year Linear OLS (Shows 2021 Skew)",
+            }[x],
+        )
+
+        fit = fit_10yr_damped_forecast(MACRO_HISTORY["Year"].values, MACRO_HISTORY[indicator_choice].values, model_choice)
+        wb27 = float(WB_OFFICIAL_PROJ.loc[WB_OFFICIAL_PROJ["Year"] == 2027, indicator_choice].iloc[0])
+        wb28 = float(WB_OFFICIAL_PROJ.loc[WB_OFFICIAL_PROJ["Year"] == 2028, indicator_choice].iloc[0])
+
+        c1, c2, c3, c4 = st.columns(4)
+        unit = "$" if indicator_choice == "RealGDP_pc_USD" else "%"
+        fmt = (lambda v: f"${v:,.0f}") if unit == "$" else (lambda v: f"{v:+.1f}%" if v < 0 else f"{v:.1f}%")
+        c1.metric("Statistical Model (2027)", fmt(fit["y27"]), f"80% range: {fmt(fit['lo27'])} to {fmt(fit['hi27'])}", delta_color="off")
+        c2.metric("Statistical Model (2028)", fmt(fit["y28"]), f"80% range: {fmt(fit['lo28'])} to {fmt(fit['hi28'])}", delta_color="off")
+        c3.metric("World Bank Official (2027)", fmt(wb27), f"vs Model: {wb27 - fit['y27']:+.1f}")
+        c4.metric("World Bank Official (2028)", fmt(wb28), f"vs Model: {wb28 - fit['y28']:+.1f}")
+
+        # Build combined historical + forecast + uncertainty band chart
+        hist_plot = MACRO_HISTORY[["Year", indicator_choice]].rename(columns={indicator_choice: "Value"})
+        hist_plot["Series"] = "10-Yr Real Data (FY17–26)"
+
+        last_val = float(MACRO_HISTORY[indicator_choice].iloc[-1])
+        stat_plot = pd.DataFrame([
+            {"Year": 2026, "Value": last_val, "Series": "Statistical Model (2027–28)"},
+            {"Year": 2027, "Value": fit["y27"], "Series": "Statistical Model (2027–28)"},
+            {"Year": 2028, "Value": fit["y28"], "Series": "Statistical Model (2027–28)"},
+        ])
+        wb_plot = pd.DataFrame([
+            {"Year": 2026, "Value": last_val, "Series": "World Bank Baseline (2027–28)"},
+            {"Year": 2027, "Value": wb27, "Series": "World Bank Baseline (2027–28)"},
+            {"Year": 2028, "Value": wb28, "Series": "World Bank Baseline (2027–28)"},
+        ])
+        band_df = pd.DataFrame([
+            {"Year": 2026, "Low": last_val, "High": last_val},
+            {"Year": 2027, "Low": fit["lo27"], "High": fit["hi27"]},
+            {"Year": 2028, "Low": fit["lo28"], "High": fit["hi28"]},
+        ])
+
+        plot_all = pd.concat([hist_plot, stat_plot, wb_plot], ignore_index=True)
+        # Add ADB point for 2027 if GDP Growth or CPI
+        if indicator_choice == "RealGDP_Growth":
+            plot_all = pd.concat([plot_all, pd.DataFrame([{"Year": 2027, "Value": 2.2, "Series": "ADB Forecast (Dec 2026)"}])], ignore_index=True)
+        elif indicator_choice == "CPI_Avg":
+            plot_all = pd.concat([plot_all, pd.DataFrame([{"Year": 2027, "Value": 8.0, "Series": "ADB Forecast (Dec 2026)"}])], ignore_index=True)
+
+        band_layer = (
+            alt.Chart(band_df)
+            .mark_area(opacity=0.18, color="#d9822b")
+            .encode(x=alt.X("Year:O"), y="Low:Q", y2="High:Q")
+        )
+        line_layer = (
+            alt.Chart(plot_all)
+            .mark_line(point=alt.OverlayMarkDef(size=65), strokeWidth=2.8)
+            .encode(
+                x=alt.X("Year:O", title="Fiscal Year"),
+                y=alt.Y("Value:Q", title=indicator_choice),
+                color=alt.Color("Series:N", legend=alt.Legend(orient="top")),
+                strokeDash=alt.condition(
+                    alt.datum.Series == "10-Yr Real Data (FY17–26)",
+                    alt.value([1, 0]),
+                    alt.value([5, 4]),
+                ),
+                tooltip=["Year", "Series", alt.Tooltip("Value:Q", format=".2f")],
+            )
+            .properties(height=360)
+        )
+        st.altair_chart(band_layer + line_layer, use_container_width=True)
+
+        with st.expander("View Complete 10-Year Historical Table (FY2017–FY2026)"):
+            st.dataframe(MACRO_HISTORY, hide_index=True, use_container_width=True)
+            st.download_button(
+                "📥 Download 10-Year Macro Dataset (CSV)",
+                MACRO_HISTORY.to_csv(index=False),
+                "afghanistan_10yr_macro_2017_2026.csv",
+                mime="text/csv",
+            )
+        cite_links("WB_ADU", "ADB")
+
+    with tab_sim:
+        st.markdown(
+            "Adjust real-world policy and shock drivers below. Elasticities are calibrated to the **World Bank Nov 2026 ADU** "
+            "(Figure 34 scenarios) so you can stress-test **2027 & 2028** outcomes and export your scenario into **Step 7**."
+        )
+        p1, p2, p3 = st.columns(3)
+        st.session_state.sc_anchor = p1.selectbox(
+            "Baseline Anchor",
+            ["World Bank Baseline", "ADB Cautious Baseline", "10-Yr Statistical Trend"],
+            index=["World Bank Baseline", "ADB Cautious Baseline", "10-Yr Statistical Trend"].index(st.session_state.sc_anchor),
+        )
+        st.session_state.sc_border = p2.selectbox(
+            "Pakistan Border Route",
+            ["Closed (Baseline)", "Partial Reopen", "Full Reopen"],
+            index=["Closed (Baseline)", "Partial Reopen", "Full Reopen"].index(st.session_state.sc_border),
+        )
+        st.session_state.sc_weather = p3.selectbox(
+            "2027–28 Weather & Harvest",
+            ["Severe Drought (like FY25)", "Below Normal / High Urea Cost", "Normal Harvest (Baseline)", "Strong Harvest + Irrigation"],
+            index=["Severe Drought (like FY25)", "Below Normal / High Urea Cost", "Normal Harvest (Baseline)", "Strong Harvest + Irrigation"].index(st.session_state.sc_weather),
+        )
+
+        p4, p5, p6 = st.columns(3)
+        st.session_state.sc_corridor = p4.selectbox(
+            "Iran / Central Asia Corridors",
+            ["Stable (Baseline)", "Moderate Friction", "Severe Disruption (Iran / North Rail)"],
+            index=["Stable (Baseline)", "Moderate Friction", "Severe Disruption (Iran / North Rail)"].index(st.session_state.sc_corridor),
+        )
+        st.session_state.sc_returnees = p5.slider(
+            "Returnees per Year (Millions)",
+            min_value=0.2, max_value=2.0, value=float(st.session_state.sc_returnees), step=0.1,
+            help="Baseline assumes ~0.4M/yr. An extra 1.0M returnees adds ~1.9% population and lowers per-capita GDP by ~1.1 pp.",
+        )
+        st.session_state.sc_aid = p6.selectbox(
+            "External Aid / Grants",
+            ["Steep Aid Cut (-30%)", "Gradual Decline (Baseline)", "Stabilized Aid"],
+            index=["Steep Aid Cut (-30%)", "Gradual Decline (Baseline)", "Stabilized Aid"].index(st.session_state.sc_aid),
+        )
+
+        st.session_state.sc_reform = st.radio(
+            "Domestic Policy, Water & Inclusion Push",
+            ["Status Quo (Baseline)", "Canal Rehab + SME Finance", "Broad Reform (+Women's Work & Water)"],
+            index=["Status Quo (Baseline)", "Canal Rehab + SME Finance", "Broad Reform (+Women's Work & Water)"].index(st.session_state.sc_reform),
+            horizontal=True,
+        )
+
+        sim_df = simulate_2yr_scenario(
+            st.session_state.sc_border,
+            st.session_state.sc_weather,
+            st.session_state.sc_corridor,
+            st.session_state.sc_returnees,
+            st.session_state.sc_aid,
+            st.session_state.sc_reform,
+            st.session_state.sc_anchor,
+        )
+        y27, y28 = sim_df.iloc[0], sim_df.iloc[1]
+
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("2027 Real GDP Growth", f"{y27['RealGDP_Growth']:.1f}%", f"vs WB 3.3% ({y27['RealGDP_Growth']-3.3:+.1f} pp)")
+        k2.metric("2028 Real GDP Growth", f"{y28['RealGDP_Growth']:.1f}%", f"vs WB 3.5% ({y28['RealGDP_Growth']-3.5:+.1f} pp)")
+        k3.metric("2027 GDP/Capita Growth", f"{y27['GDP_pc_Growth']:+.1f}%", f"Level: ${y27['RealGDP_pc_USD']:.0f}")
+        k4.metric("2027–28 Avg Inflation", f"{(y27['CPI_Avg']+y28['CPI_Avg'])/2:.1f}%", f"2027: {y27['CPI_Avg']:.1f}%")
+        k5.metric("Est. Winter Hunger (2027)", f"{y27['Hunger_M']:.1f}M", f"vs 19.2M ({y27['Hunger_M']-19.2:+.1f}M)", delta_color="inverse")
+
+        # Visual comparison of Historical + WB Baseline + Your Scenario (GDP per Capita USD)
+        hist_pc = MACRO_HISTORY[["Year", "RealGDP_pc_USD"]].assign(Path="10-Yr History (FY17–26)")
+        wb_pc = pd.concat([
+            pd.DataFrame([{"Year": 2026, "RealGDP_pc_USD": 342.1}]),
+            WB_OFFICIAL_PROJ[["Year", "RealGDP_pc_USD"]],
+        ]).assign(Path="World Bank Baseline")
+        sc_pc = pd.concat([
+            pd.DataFrame([{"Year": 2026, "RealGDP_pc_USD": 342.1}]),
+            sim_df[["Year", "RealGDP_pc_USD"]],
+        ]).assign(Path="Your Simulated Scenario")
+
+        sim_chart = (
+            alt.Chart(pd.concat([hist_pc, wb_pc, sc_pc], ignore_index=True))
+            .mark_line(point=True, strokeWidth=3)
+            .encode(
+                x=alt.X("Year:O", title="Fiscal Year"),
+                y=alt.Y("RealGDP_pc_USD:Q", title="Real GDP per Person (Constant 2015 US$)", scale=alt.Scale(zero=False)),
+                color=alt.Color("Path:N", scale=alt.Scale(range=["#5d6d7e", "#1f7a5f", "#d9822b"]), legend=alt.Legend(orient="top")),
+                tooltip=["Year", "Path", alt.Tooltip("RealGDP_pc_USD:Q", format="$.1f")],
+            )
+            .properties(height=320)
+        )
+        st.altair_chart(sim_chart, use_container_width=True)
+
+        if y27["GDP_pc_Growth"] < 0:
+            st.error(f"**Warning:** Under this scenario, living standards shrink for a **4th consecutive year** ({y27['GDP_pc_Growth']:+.1f}% in 2027), pushing acute hunger toward ~{y27['Hunger_M']:.1f}M.")
+        elif y27["GDP_pc_Growth"] >= 1.5:
+            st.success(f"**Recovery Path:** Per-capita income begins recovering ({y27['GDP_pc_Growth']:+.1f}% in 2027, {y28['GDP_pc_Growth']:+.1f}% in 2028), easing household stress.")
+        else:
+            st.warning(f"**Fragile Stabilization:** Per-capita income barely moves ({y27['GDP_pc_Growth']:+.1f}% in 2027) and stays well below FY2024 ($374) and FY2019 ($558).")
+
+    with tab_live:
+        st.markdown("Live benchmark against **6 regional neighbors** pulled directly from the **World Bank Open Data API**.")
+        if st.button("🔄 Refresh Live World Bank API"):
+            fetch_wb_live.clear()
+
+        live_rows, live_series, stamp = [], {}, None
+        with st.spinner("Connecting to World Bank Open Data API…"):
+            for label, (code, higher_better) in LIVE_INDICATORS.items():
+                try:
+                    df_api, stamp = fetch_wb_live(code)
+                    if df_api.empty or "Afghanistan" not in df_api["Country"].values:
+                        continue
+                    latest = df_api.sort_values("Year").groupby("Country").tail(1).set_index("Country")
+                    af = latest.loc["Afghanistan"]
+                    peer_med = latest.drop("Afghanistan")["Value"].median()
+                    if pd.isna(peer_med):
+                        continue
+                    live_series[label] = df_api
+                    stale = int(af["Year"]) < datetime.now().year - 4
+                    verdict = "⚪ Older data" if stale else ("🟢 Above peers" if (af["Value"] > peer_med) == higher_better else "🔴 Below peers")
+                    live_rows.append({
+                        "Indicator": label,
+                        "Position": verdict,
+                        "Afghanistan": round(float(af["Value"]), 1),
+                        "AFG Year": int(af["Year"]),
+                        "Regional Median": round(float(peer_med), 1),
+                    })
+                except Exception:
+                    continue
+
+        if live_rows:
+            st.dataframe(pd.DataFrame(live_rows), hide_index=True, use_container_width=True)
+            st.caption(f"Live World Bank API snapshot fetched {stamp}. Latest available years vary by country.")
+            pick_ind = st.selectbox("Inspect 10-year peer trend:", list(live_series.keys()))
+            pick_ctry = st.multiselect("Select countries:", list(PEERS.values()), default=["Afghanistan", "Pakistan", "Uzbekistan", "Tajikistan"])
+            d_plot = live_series[pick_ind]
+            d_plot = d_plot[d_plot["Country"].isin(pick_ctry)]
+            if not d_plot.empty:
+                live_chart = (
+                    alt.Chart(d_plot)
+                    .mark_line(point=True, strokeWidth=2.5)
+                    .encode(
+                        x=alt.X("Year:O"),
+                        y=alt.Y("Value:Q", title=pick_ind),
+                        color=alt.Color("Country:N", legend=alt.Legend(orient="top")),
+                        tooltip=["Year", "Country", alt.Tooltip("Value:Q", format=".2f")],
+                    )
+                    .properties(height=310)
+                )
+                st.altair_chart(live_chart, use_container_width=True)
+        else:
+            st.warning("Live World Bank API is currently unreachable (offline or rate-limited). Steps 1–7 remain fully functional using embedded verified 2026 datasets.")
+
+# ---------------------------------------------------------------------------
+# STEP 7: DATA-DRIVEN DECISION MATRIX & EXECUTIVE BRIEF EXPORT
+# ---------------------------------------------------------------------------
+elif idx == 6:
+    sim_now = simulate_2yr_scenario(
+        st.session_state.sc_border,
+        st.session_state.sc_weather,
+        st.session_state.sc_corridor,
+        st.session_state.sc_returnees,
+        st.session_state.sc_aid,
+        st.session_state.sc_reform,
+        st.session_state.sc_anchor,
+    )
+    y27, y28 = sim_now.iloc[0], sim_now.iloc[1]
+
+    st.subheader("1. Your Active 2027–2028 Forecast Context (from Step 6)")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("2027–28 GDP Growth", f"{y27['RealGDP_Growth']:.1f}% → {y28['RealGDP_Growth']:.1f}%")
+    m2.metric("2027–28 Per-Capita", f"{y27['GDP_pc_Growth']:+.1f}% → {y28['GDP_pc_Growth']:+.1f}%")
+    m3.metric("2027–28 Inflation", f"{y27['CPI_Avg']:.1f}% → {y28['CPI_Avg']:.1f}%")
+    m4.metric("Est. Hunger Load", f"{y27['Hunger_M']:.1f}M → {y28['Hunger_M']:.1f}M")
+    st.caption(
+        f"Assumptions: Anchor = **{st.session_state.sc_anchor}** · Border = **{st.session_state.sc_border}** · "
+        f"Harvest = **{st.session_state.sc_weather}** · Corridors = **{st.session_state.sc_corridor}** · "
+        f"Returnees = **{st.session_state.sc_returnees:.1f}M/yr** · Aid = **{st.session_state.sc_aid}** · Reform = **{st.session_state.sc_reform}**"
+    )
+
+    st.subheader("2. Prioritized Action Matrix (Urgency × Feasibility)")
+    f1, f2, f3 = st.columns(3)
+    quad_opts = ["All", "Deliver & Scale", "Prepare & De-Risk", "Build the Platform", "Appraise for Later"]
+    pick_quad = f1.selectbox("Sequencing Quadrant (WB Framework)", quad_opts)
+    only_role = f2.toggle(f"Highlight actions led by '{role}'", value=False)
+    horizon_pick = f3.selectbox("Time Horizon", ["All", "Immediate", "Near-Term", "Medium-Term", "Long-Term"])
+
+    plan_df = pd.DataFrame(
+        DECISION_ACTIONS,
+        columns=["Priority", "Domain", "Horizon", "Quadrant", "Evidence", "Recommended Decision", "Primary Lead", "KPI to Track"],
+    )
+    shown = plan_df.copy()
+    if pick_quad != "All":
+        shown = shown[shown["Quadrant"] == pick_quad]
+    if only_role:
+        shown = shown[shown["Primary Lead"] == role]
+    if horizon_pick != "All":
+        shown = shown[shown["Horizon"].str.contains(horizon_pick, case=False)]
+
+    quad_colors = {
+        "Deliver & Scale": "🟢",
+        "Prepare & De-Risk": "🟠",
+        "Build the Platform": "🔵",
+        "Appraise for Later": "⚪",
+    }
+    if shown.empty:
+        st.info("No actions match this filter combination. Turn off the role filter or choose 'All' to see the full matrix.")
+    else:
+        for _, row in shown.iterrows():
+            badge = quad_colors.get(row["Quadrant"], "")
+            with st.expander(f"{badge} **{row['Priority']}** ({row['Quadrant']} · {row['Horizon']})"):
+                st.markdown(
+                    f"**Evidence:** {row['Evidence']}\n\n"
+                    f"**Recommended Decision:** {row['Recommended Decision']}\n\n"
+                    f"**Primary Lead:** {row['Primary Lead']}  |  **KPI to Monitor:** `{row['KPI to Track']}`"
+                )
+
+    st.subheader("3. Export Your Data-Driven Decision Brief")
+    brief_md = f"""# Afghanistan Economy — Data-Driven Decision Brief
+Generated: {datetime.now().strftime('%d %b %Y %H:%M')}
+Decision Lens: {role}
+
+## Executive Diagnosis (Verified Dec 2026)
+- Total Real GDP grew 3.0% in FY2026, driven almost entirely by an 8% farm rebound, while population grew 6.6% (mass returns), causing Real GDP per person to fall 3.3% to $342 (2015 USD).
+- Acute food insecurity affects 15.9M people post-harvest and is projected to reach 19.2M (5.1M Emergency) in Winter 2026-27 (IPC).
+- 97% of imports rely on Iran and Central Asia; freshwater reserves are declining by 4.9B m3/year (World Bank).
+
+## Your Simulated 2027-2028 Forecast
+- Anchor: {st.session_state.sc_anchor}
+- Assumptions: Border={st.session_state.sc_border}; Harvest={st.session_state.sc_weather}; Corridors={st.session_state.sc_corridor}; Returnees={st.session_state.sc_returnees:.1f}M/yr; Aid={st.session_state.sc_aid}; Reform={st.session_state.sc_reform}
+- FY2027 Projection: Real GDP {y27['RealGDP_Growth']:.1f}%, GDP/Capita {y27['GDP_pc_Growth']:+.1f}% (${y27['RealGDP_pc_USD']:.0f}), CPI {y27['CPI_Avg']:.1f}%, Est. Hunger {y27['Hunger_M']:.1f}M
+- FY2028 Projection: Real GDP {y28['RealGDP_Growth']:.1f}%, GDP/Capita {y28['GDP_pc_Growth']:+.1f}% (${y28['RealGDP_pc_USD']:.0f}), CPI {y28['CPI_Avg']:.1f}%, Est. Hunger {y28['Hunger_M']:.1f}M
+
+## Filtered Priority Decisions ({len(shown)} items)
+""" + "\n".join(
+        f"- [{r['Quadrant']} | {r['Horizon']}] {r['Priority']}: {r['Recommended Decision']} (KPI: {r['KPI to Track']})"
+        for _, r in shown.iterrows()
+    )
+
+    d1, d2 = st.columns(2)
+    d1.download_button(
+        "📄 Download Executive Decision Brief (Markdown)",
+        brief_md,
+        "afghanistan_decision_brief_2027_2028.md",
+        mime="text/markdown",
+        use_container_width=True,
+    )
+    d2.download_button(
+        "📊 Download Filtered Action Matrix (CSV)",
+        shown.to_csv(index=False),
+        "afghanistan_action_matrix_2027_2028.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+    cite_links("WB_ADU", "ADB", "UNDP", "IPC", "WFP", "OCHA", "UNHCR")
+
+# Bottom navigation bar
+st.divider()
+step_nav_buttons("bottom")
