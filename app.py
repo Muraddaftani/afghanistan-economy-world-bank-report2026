@@ -70,7 +70,7 @@ def fetch(code):
             for x in r.json()[1] if x["value"] is not None]
     return pd.DataFrame(rows), datetime.now().strftime("%d %b %Y %H:%M")
 
-tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do"])
+tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do", "🏗️ Canal & projects", "📦 Buy & sell"])
 
 with tabs[0]:
     key = [FACTS[i] for i in (1, 6, 9, 12)]
@@ -154,3 +154,66 @@ with tabs[4]:
                 st.write(f"**Evidence:** {proof}\n\n**Who:** {who}\n\n**When:** {time}\n\n**Watch:** {track}")
     plan = pd.DataFrame(ACTIONS, columns=["Problem", "Evidence", "Action", "Who", "When", "Watch"])
     st.download_button("Download action plan (CSV)", plan.to_csv(index=False), "action_plan.csv")
+
+MON = ("World Bank Economic Monitor, Sep 2026", "https://thedocs.worldbank.org/en/doc/9ea018094cdbacd22a0e583eb16c2e48-0310012026/original/Afghanistan-Economic-Monitor-September-2026.pdf")
+def cite(*items):
+    st.caption("Sources: " + " · ".join(f"[{n}]({u})" for n, u in items))
+
+with tabs[5]:
+    st.subheader("Qosh Tepa canal (northern Afghanistan)")
+    for col, (k, v) in zip(st.columns(3), [("Land to be irrigated", "500-600k ha"), ("Jobs expected", "About 200,000"), ("Cost with networks", "Up to $1.5bn")]):
+        col.metric(k, v)
+    cite(("UzDaily", "https://www.uzdaily.uz/en/afghanistan-prepares-to-divert-amu-darya-water-into-qosh-tepa/"),
+         ("Central Asia water study", "https://www.cawater-info.net/afghanistan/pdf/qoshtepa_canal_and_water_security.pdf"))
+    st.markdown("**How it can help:** more wheat and other crops, farm jobs, less food imported.")
+    st.subheader("What could it add per person?")
+    gain = st.radio("Published annual estimate", ["About $400m (GDP)", "$470m (revenue, low)", "$550m (revenue, high)"], horizontal=True)
+    usd = {"About $400m (GDP)": 400, "$470m (revenue, low)": 470, "$550m (revenue, high)": 550}[gain]
+    a, b = st.columns(2)
+    a.metric("Per person per year", f"${usd / 50.4:.0f}")
+    b.metric("Size compared with 2026 GDP", f"{usd / 23080:.1%}")
+    st.warning("Low confidence. These are academic papers, not World Bank or ADB forecasts, and revenue is not the same as GDP. "
+               "The division by 50.4 million people and $23.08bn GDP (World Bank) is our arithmetic. It is a level once the canal "
+               "works fully, not extra growth every year, and does not subtract costs or losses.")
+    cite(("Paper: about $400m", "https://www.researchgate.net/publication/377829751_The_Economic_Importance_and_Self-Sufficiency_of_QOSH_TEPA_Irrigation_Canal"),
+         ("Paper: $470-550m", "https://www.researchgate.net/publication/382247770_Qosh_Tepa_Canal_Impact_on_Economic_Development_Historical_Significance_and_Assessing_SDGs_2030_in_Afghanistan"), WB)
+    st.error("**Risk downstream:** studies estimate Uzbekistan could lose 0.7-6% of GDP and about 250,000 jobs under some water-use scenarios. Water agreements matter.")
+    cite(("Policy brief, IAIS", "https://iais.uz/storage/files/1/PolicyBriefCA-Afg_FINAL%2027:03:2024.pdf"))
+    st.subheader("Other major projects")
+    projects = [
+     ("TAPI gas pipeline", "Herat section reported 52% (Jun) to 92% (Dec 2026); reports vary. Gas for Afghanistan expected 2027.", "Fuel and transit income", "https://www.khaama.com/tapi-gas-pipeline-to-start-supplying-afghanistan-in-2027-turkmenistan-says/"),
+     ("CASA-1000 power line", "Afghan section 70% complete; finish projected March 2028.", "Transit income and electricity access", "https://aelso.org/ps-aeo-oct2026/"),
+     ("Trans-Afghan railway", "Proposed. About $4.8bn and at least 5 years. Russia estimates 8-15 million tonnes of its cargo a year.", "Transit income and cheaper trade", "https://russiaspivottoasia.com/trans-afghan-railway-mou-agreement-signed-russian-exports-to-benefit/"),
+    ]
+    for name, status, benefit, link in projects:
+        with st.container(border=True):
+            st.markdown(f"**{name}**")
+            st.write(status)
+            st.caption("Possible benefit: " + benefit)
+            st.link_button("Source", link)
+    st.info("We found no World Bank or ADB estimate of how much these projects add to growth, so no number is shown.")
+
+with tabs[6]:
+    st.subheader("What Afghanistan sells and buys (September 2026, US$ million)")
+    a, b, c = st.columns(3)
+    a.metric("Exports", "$186m", "-21% vs a year earlier")
+    b.metric("Imports", "$1,208m", "7% vs a year earlier", delta_color="off")
+    c.metric("Gap", "$1,022m")
+    left, right = st.columns(2)
+    left.write("**We sell**")
+    left.bar_chart(pd.Series({"Food": 141.8, "Textiles": 22.7, "Coal": 0.0, "Other": 21.8}), horizontal=True)
+    right.write("**We buy**")
+    right.bar_chart(pd.Series({"Fuel and minerals": 291.7, "Food": 257.8, "Plastics, rubber, machinery": 157.3, "Chemicals": 97.2,
+                               "Transport goods": 74.6, "Textiles": 64.4, "Other": 264.7}), horizontal=True)
+    left.write("**Buyers** (year to date): India 41.2%, Uzbekistan 9.5%, Iran 8.9%, China 8.2%, UAE 7.5%, Türkiye 6.7%, Pakistan 4.8%")
+    right.write("**Suppliers** (year to date): Iran 34.0%, China 14.2%, UAE 10.6%, Uzbekistan 9.3%, Kazakhstan 7.3%, Turkmenistan 5.8%, Russia 4.3%")
+    cite(MON)
+    st.subheader("What the country produces")
+    st.write("Wheat: 4.52m tonnes irrigated and 0.63m rainfed in 2026. Also fruit, vegetables, medicinal plants, textiles and minerals.")
+    st.write("Government data, first half of 1405: dried and fresh fruit $223.5m, medicinal plants $136.9m, minerals $32.1m, seeds $12.5m.")
+    cite(WB, NSIA)
+    st.subheader("Russian data")
+    st.write("Trade in 2025 was about $326m by Russian customs and about $590m by Afghan figures. Russia reports over $349m "
+             "in the first 8 months of 2026, of which only about $12.8m was Afghan exports. Russia mainly sells fuel, gas, wheat, flour and oil.")
+    cite(("Ariana News", "https://www.ariananews.af/russia-afghanistan-trade-surges-150-in-first-seven-months-of-2026/amp/"),
+         ("Russia's Pivot to Asia", "https://russiaspivottoasia.com/russia-afghanistan-bilateral-trade-investment-november-2026-update/"))
