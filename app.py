@@ -1,32 +1,55 @@
-"""Afghanistan Decision Dashboard: report snapshot (World Bank ADU, Nov 2026) + live World Bank Open Data."""
+"""Afghanistan Economy Dashboard. Published figures with sources (checked 31 Dec 2026) + live World Bank data."""
 from datetime import datetime
 import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="Afghanistan Decision Dashboard", page_icon="🇦🇫", layout="wide")
+st.set_page_config(page_title="Afghanistan Economy", page_icon="🇦🇫", layout="wide")
 st.html("""<style>
 .hero{background:linear-gradient(120deg,#0b352e,#1f7a5f);color:#fff;border-radius:18px;padding:26px 30px}
-.hero h1{color:#fff;margin:0;font-size:2.1rem}.hero p{margin:6px 0 0;color:#e8f5ee}
-</style><div class="hero"><h1>Afghanistan: what is strong, what is weak, what to do</h1>
-<p>Start with the health check, test your own choices, then download your decision note.</p></div>""")
+.hero h1{color:#fff;margin:0;font-size:2.1rem}.hero p{margin:8px 0 0;color:#e8f5ee;font-size:1.1rem}
+</style><div class="hero"><h1>Afghanistan's economy is growing, but people are getting poorer</h1>
+<p>Too little work, a fast-growing population and weak trade. Priority: paid work, food this winter, open trade routes and water.</p></div>""")
 
-# area, rating, plain meaning, evidence, action
-CHECKS = [
- ("Income per person", "Weak", "People are getting poorer on average.", "-3.3% in FY2026; third year of decline", "Create paid work faster than the population grows"),
- ("Jobs", "Weak", "Too few days of work.", "Casual workers found 14% fewer days", "Labor-intensive canal and watershed works"),
- ("Food", "Weak", "Good harvest, but many cannot afford food.", "15.9 million face acute food insecurity", "Protect the 2027 harvest; keep food supply stable"),
- ("Exports", "Weak", "Sales abroad dropped after routes closed.", "-15.1% in H1 FY2026", "New routes, processing and cold storage"),
- ("Water", "Weak", "Reserves are shrinking.", "4.9 billion m³ lost per year since 2003", "Repair canals and karezes; protect aquifers"),
- ("Investment", "Weak", "Very little is being built.", "Public capital spending about 1.3% of GDP", "Fund maintenance and high-return projects first"),
- ("Prices", "Watch", "Inflation has returned.", "7.0% average expected in FY2026", "Reserves of wheat, fuel and fertilizer"),
- ("Trade routes", "Watch", "Imports adapted but depend on two routes.", "97% via Iran and Central Asia", "Diversify corridors"),
- ("Harvest", "Strong", "Farming recovered well.", "Agriculture grew about 8%", "Keep fertilizer and seed available"),
- ("Revenue", "Strong", "Government collection is holding up.", "19.3% of GDP, above regional median", "Spend more of it on building and upkeep"),
- ("Currency", "Strong", "The afghani is stable, though buffers are thin.", "Up about 12% against the dollar in FY2025", "Protect stability; widen payment services"),
+WB = ("World Bank, Nov 2026", "https://thedocs.worldbank.org/en/doc/f2bc573d321cea645142da37660c6d78-0280012026/original/Fall-ADU-November-2026-Full-Final.pdf")
+IPC = ("IPC, Sep 2026", "https://www.ipcinfo.org/fileadmin/user_upload/ipcinfo/docs/IPC_Afghanistan_AFI_AMN_Sep2026_Sep2027_Snapshot.pdf")
+UNDP = ("UNDP, May 2026", "https://www.undp.org/afghanistan/press-releases/poverty-increasing-economic-pressures-mount-afghanistan-new-undp-report-finds")
+ADB = ("Asian Development Bank, Dec 2026", "https://www.adb.org/where-we-work/afghanistan/economy")
+NSIA = ("NSIA via Pajhwok, Oct 2026", "https://pajhwok.com/2026/10/27/afghanistan-exports-598-5m-in-1st-6-months-of-the-year/")
+MOE = ("Ministry of Economy via TOLOnews", "https://www.tolonews.com/business-197421")
+
+TRUST = {"Stronger": "🟢", "Moderate": "🟡", "Forecast": "🟠"}
+WHY = {"Stronger": "Based on recorded transactions. Can still miss informal or smuggled activity.",
+       "Moderate": "Estimate from surveys, models or official totals. The true value may differ.",
+       "Forecast": "About the future. Weather, borders, aid and returns can change it."}
+# topic, measure, value, period, trust, source
+FACTS = [
+ ("Economy", "Economic growth", "3.0%", "FY2026 estimate", "Moderate", WB),
+ ("Economy", "Growth per person", "-3.3%", "FY2026 estimate", "Moderate", WB),
+ ("Economy", "Population growth", "6.6%", "FY2026 projection", "Forecast", WB),
+ ("Economy", "Official GDP (government)", "$16 billion", "Solar year 1403 (2024-25)", "Moderate", MOE),
+ ("People", "Cannot meet basic needs", "About 28 million", "2025", "Moderate", UNDP),
+ ("People", "Households in debt", "Over 80%", "2025", "Moderate", UNDP),
+ ("People", "Crisis-level hunger or worse", "15.9 million", "Sep-Oct 2026", "Moderate", IPC),
+ ("People", "Expected hunger this winter", "19.2 million", "Nov 2026-Apr 2027", "Forecast", IPC),
+ ("Jobs", "Change in casual workdays", "-14%", "Year to Sep 2026", "Moderate", WB),
+ ("Jobs", "Flour a week's pay buys", "-27%", "Year to Sep 2026", "Moderate", WB),
+ ("Trade", "Exports", "$598.5 million", "First half of 1405", "Stronger", NSIA),
+ ("Trade", "Imports", "$6,656.6 million", "First half of 1405", "Stronger", NSIA),
+ ("Trade", "Imports via Iran and Central Asia", "97%", "H1 FY2026", "Stronger", WB),
+ ("Government", "Domestic revenue", "19.3% of GDP", "FY2026 projection", "Forecast", WB),
+ ("Government", "Capital spending", "About 1.3% of GDP", "FY2026", "Forecast", WB),
+ ("Water", "Freshwater reserves lost", "4.9 billion m³ a year", "Since 2003", "Moderate", WB),
 ]
-ICON = {"Strong": "🟢", "Watch": "🟡", "Weak": "🔴"}
-
+# problem, evidence, action, who, when, measure to watch
+ACTIONS = [
+ ("Winter hunger", "19.2 million expected in crisis or worse (IPC)", "Fund food and nutrition help where hunger is most severe", "Aid agencies, government", "Now", "IPC results"),
+ ("Too few workdays", "Casual work down 14% (World Bank)", "Hire local people to repair canals, karezes and watersheds", "Government, donors", "Now to 2027", "Workdays per week"),
+ ("Fragile harvest", "Farming drove most growth (World Bank)", "Secure fertilizer and seed; watch rainfall", "Agriculture ministry, traders", "Spring 2027", "Wheat output"),
+ ("Two trade corridors", "97% of imports (World Bank)", "Add routes and hold wheat, fuel and fertilizer reserves", "Government, private sector", "2027-28", "Share of top two routes"),
+ ("Women shut out", "Restrictions shrink the labor force (UNDP)", "Restore girls' education and women's work", "Government", "Start now", "Women in work"),
+ ("Water loss", "4.9 billion m³ a year (World Bank)", "Protect aquifers and improve irrigation", "Government, communities", "Long term", "Groundwater levels"),
+]
 # label: (World Bank code, higher is better)
 LIVE = {
  "GDP per person (US$)": ("NY.GDP.PCAP.CD", True), "Economic growth (%)": ("NY.GDP.MKTP.KD.ZG", True),
@@ -47,23 +70,51 @@ def fetch(code):
             for x in r.json()[1] if x["value"] is not None]
     return pd.DataFrame(rows), datetime.now().strftime("%d %b %Y %H:%M")
 
-tabs = st.tabs(["🩺 Health check", "🌍 Live comparison", "👨‍👩‍👧 My family", "💰 You decide", "🔮 2027", "📂 Government data"])
+tabs = st.tabs(["🎯 Main picture", "📊 Figures & sources", "⚖️ Where sources differ", "🌍 Live comparison", "✅ What to do"])
 
 with tabs[0]:
-    for col, (kind, icon) in zip(st.columns(3), ICON.items()):
-        col.metric(f"{icon} {kind}", sum(c[1] == kind for c in CHECKS))
-    show = st.pills("Show", list(ICON), selection_mode="multi", default=list(ICON))
-    cols = st.columns(3)
-    for i, (area, kind, meaning, proof, action) in enumerate(c for c in CHECKS if c[1] in show):
-        with cols[i % 3].container(border=True):
-            st.subheader(f"{ICON[kind]} {area}")
-            st.write(meaning)
-            st.caption("Evidence: " + proof)
-            with st.expander("What to do"):
-                st.write(action)
-    st.caption("Source: World Bank Afghanistan Development Update, Nov 2026. Ratings are a plain-language judgement.")
+    key = [FACTS[i] for i in (1, 6, 9, 12)]
+    for col, f in zip(st.columns(4), key):
+        with col.container(border=True):
+            st.metric(f[1], f[2])
+            st.caption(f"{TRUST[f[4]]} {f[4]} · {f[3]} · [{f[5][0]}]({f[5][1]})")
+    a, b, c = st.columns(3)
+    a.error("**Weak**\n\n- Income per person\n- Jobs and food\n- Exports\n- Investment\n- Water")
+    b.warning("**Watch**\n\n- Winter hunger\n- 2027 harvest\n- Dependence on two trade routes\n- Falling aid")
+    c.success("**Strong**\n\n- Farm recovery in 2026\n- Revenue collection\n- Stable currency")
+    st.subheader("How we got here")
+    st.markdown("Border closure and higher costs → weaker trade and services → fewer workdays → "
+                "families buy less. At the same time, returns make the population grow faster than the economy.")
 
 with tabs[1]:
+    st.info("No publisher gives a probability that a figure is correct, so this dashboard does not invent one. "
+            "The labels below are our judgement of how each figure was produced.")
+    for k, v in TRUST.items():
+        st.caption(f"{v} **{k}:** {WHY[k]}")
+    topics = list(dict.fromkeys(f[0] for f in FACTS))
+    pick = st.pills("Topic", topics, selection_mode="multi", default=topics)
+    shown = [f for f in FACTS if f[0] in pick]
+    cols = st.columns(3)
+    for i, f in enumerate(shown):
+        with cols[i % 3].container(border=True):
+            st.metric(f[1], f[2])
+            st.caption(f"{f[3]} · {TRUST[f[4]]} {f[4]}")
+            st.link_button(f[5][0], f[5][1])
+    export = pd.DataFrame([{"Topic": f[0], "Measure": f[1], "Value": f[2], "Period": f[3], "Label": f[4],
+                            "Source": f[5][0], "Link": f[5][1]} for f in FACTS])
+    st.download_button("Download all figures (CSV)", export.to_csv(index=False), "afghanistan_figures.csv")
+
+with tabs[2]:
+    st.write("Two major institutions see 2026 and 2027 differently. Treat one number as an estimate, not a fact.")
+    what = st.radio("Compare", ["Economic growth (%)", "Inflation (%)"], horizontal=True)
+    vals = {"Economic growth (%)": {"World Bank": [3.0, 3.3], "Asian Development Bank": [1.5, 2.2]},
+            "Inflation (%)": {"World Bank": [7.0, 5.0], "Asian Development Bank": [3.6, 8.0]}}[what]
+    st.bar_chart(pd.DataFrame(vals, index=["2026", "2027"]), stack=False)
+    st.caption(f"[{WB[0]}]({WB[1]}) · [{ADB[0]}]({ADB[1]}). Year definitions and methods may differ.")
+    st.write("GDP size also differs: the Ministry of Economy reports $16 billion for 1403, while the World Bank "
+             "shows about $17.9 billion for FY2024 and $20.3 billion for FY2025.")
+
+with tabs[3]:
     st.write("Afghanistan against the middle value of six neighbors and regional countries, using each country's latest year.")
     if st.button("🔄 Refresh live data"):
         fetch.clear()
@@ -94,64 +145,12 @@ with tabs[1]:
     else:
         st.error("Live data is unavailable right now. Press Refresh later. Other tabs still work.")
 
-with tabs[2]:
-    st.write("How much flour can a family buy compared with a year earlier? The starting values roughly match the report's average casual worker.")
-    days = st.slider("Change in workdays (%)", -60, 60, -14)
-    wage = st.slider("Change in daily wage (%)", -40, 40, -3)
-    flour = st.slider("Change in flour price (%)", -30, 60, 14)
-    power = ((1 + days / 100) * (1 + wage / 100) / (1 + flour / 100) - 1) * 100
-    st.metric("Flour your earnings can buy", f"{100 + power:.0f} kg", f"{power:+.0f}% (was 100 kg)")
-    (st.error if power < -10 else st.warning if power < 0 else st.success)(
-        "Serious loss: protect workdays and food prices." if power < -10 else
-        "Some loss: watch prices and work." if power < 0 else "The family can buy as much as before, or more.")
-
-# field: (jobs, speed, long-term gain), scores 1-5
-FIELDS = {"Canals and watersheds": (5, 4, 5), "Harvest protection": (4, 5, 3), "Trade routes": (3, 3, 4),
-          "Women's education and work": (4, 2, 5), "Small business support": (3, 3, 4),
-          "Food processing": (4, 2, 4), "Drinking water and sanitation": (3, 3, 4)}
-with tabs[3]:
-    st.write("You have **100 points** of money and effort. Share them out and see what you gain.")
-    start = [25, 20, 15, 10, 10, 10, 10]
-    cols = st.columns(2)
-    plan = {f: cols[i % 2].slider(f, 0, 100, v, 5) for i, (f, v) in enumerate(zip(FIELDS, start))}
-    used = sum(plan.values())
-    if used != 100:
-        st.warning(f"You have used {used} of 100 points. Adjust the sliders to see your result.")
-    else:
-        score = [sum(plan[f] * FIELDS[f][k] for f in FIELDS) / 5 for k in range(3)]
-        for col, name, v in zip(st.columns(3), ["Jobs", "Speed", "Long-term gain"], score):
-            col.metric(name, f"{v:.0f}/100")
-            col.progress(int(v))
-        st.bar_chart(pd.Series(plan, name="Points"), horizontal=True)
-        missed = [f for f, p in plan.items() if p == 0]
-        if missed:
-            st.warning("Left with nothing: " + ", ".join(missed))
-        top = sorted(plan, key=plan.get, reverse=True)[:3]
-        note = "MY DECISION NOTE\n\nTop priorities:\n" + "\n".join(f"- {f}: {plan[f]} points" for f in top)
-        note += f"\n\nJobs {score[0]:.0f}, speed {score[1]:.0f}, long-term {score[2]:.0f} (out of 100)\n"
-        st.download_button("📄 Download my decision note", note, "decision_note.txt")
-    st.caption("Field scores are the author's judgement for comparing choices. They are not forecasts or World Bank figures.")
-
 with tabs[4]:
-    cases = {"Expected path": 3.3, "Poor harvest": 0.5, "Trade routes disrupted": 1.2, "Pakistan border reopens": 4.5}
-    pick = st.radio("What happens in 2027?", list(cases), horizontal=True)
-    st.metric("Economic growth", f"{cases[pick]}%", f"{cases[pick] - 3.3:+.1f} points vs expected")
-    st.bar_chart(pd.Series(cases, name="Growth %"), horizontal=True)
-
-with tabs[5]:
-    st.write("NSIA, first six months of solar year 1405 (reported by Pajhwok, 27 Oct 2026).")
-    a, b, c = st.columns(3)
-    a.metric("Exports", "$598.5m", "-$125.7m vs a year earlier")
-    b.metric("Imports", "$6,656.6m")
-    c.metric("Trade gap", "$6,058.1m")
-    st.info("This is a saved figure, not a live feed. Upload newer government data below.")
-    file = st.file_uploader("CSV: first column = date or name, other columns = numbers", type="csv")
-    if file:
-        try:
-            d = pd.read_csv(file, thousands=",")
-            d = d.set_index(d.columns[0])
-            st.dataframe(d)
-            st.bar_chart(d.select_dtypes("number"))
-        except Exception:
-            st.error("Could not read this file. Check that it is a simple CSV table.")
-    st.markdown("[NSIA website](https://nsia.gov.af)")
+    st.write("Suggested actions drawn from the evidence. Who and when are our proposals, not official plans.")
+    when = st.segmented_control("Time", ["All", "Now", "2027", "Long term"], default="All")
+    for p, proof, act, who, time, track in ACTIONS:
+        if when in (None, "All") or when.lower() in time.lower():
+            with st.expander(f"**{p}** → {act}"):
+                st.write(f"**Evidence:** {proof}\n\n**Who:** {who}\n\n**When:** {time}\n\n**Watch:** {track}")
+    plan = pd.DataFrame(ACTIONS, columns=["Problem", "Evidence", "Action", "Who", "When", "Watch"])
+    st.download_button("Download action plan (CSV)", plan.to_csv(index=False), "action_plan.csv")
