@@ -11,7 +11,7 @@
 #   - FAO / USDA / MAIL (Wheat & Cereal Balance, 2026)
 #   - NSIA / Ministry of Economy / DAB (2026)
 # Plus live World Bank Open Data API benchmarking & an interactive 2-year (FY2027-FY2028)
-# data-driven forecast and scenario simulator.
+# data-driven forecast, Personal Wallet Calculator, and click-to-inspect step-by-step math.
 #
 # Run with:
 #     streamlit run app.py
@@ -240,18 +240,30 @@ def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = 
       - 'regime_weighted': Damped Holt exponential smoothing over all 10 years with structural-break shock damping.
       - 'full_10yr_ols': Unweighted 10-year linear OLS trend (illustrates how the 2021 collapse skews naive models).
       - 'post_2022_trend': Post-transition stabilization regime (2023-2026) with damped slope.
-    Returns dict with 2027 & 2028 point forecasts and 80% empirical prediction interval bounds.
+    Returns dict with 2027 & 2028 point forecasts, 80% empirical prediction bounds, exact parameters,
+    and a full year-by-year calculation trace for user inspection.
     """
     y = np.asarray(values, dtype=float)
     t = np.asarray(years, dtype=float)
     n = len(y)
     is_level = float(np.mean(np.abs(y))) > 50.0  # e.g., Real GDP per capita in USD vs % rates
+    trace_rows = []
+    params = {"mode": mode, "is_level": is_level}
 
     if mode == "full_10yr_ols":
         slope, intercept = np.polyfit(t, y, 1)
         f27 = intercept + slope * 2027
         f28 = intercept + slope * 2028
-        resid_std = float(np.std(y - (intercept + slope * t), ddof=1))
+        fitted = intercept + slope * t
+        resid_std = float(np.std(y - fitted, ddof=1))
+        for yr, act, fit_v in zip(t, y, fitted):
+            trace_rows.append({
+                "Year": int(yr),
+                "Actual": round(float(act), 2),
+                "OLS Line Fit": round(float(fit_v), 2),
+                "Residual (Actual - Fit)": round(float(act - fit_v), 2),
+            })
+        params.update({"slope": round(float(slope), 4), "intercept": round(float(intercept), 2)})
     elif mode == "post_2022_trend":
         mask = t >= 2023
         t_sub, y_sub = t[mask], y[mask]
@@ -261,8 +273,22 @@ def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = 
         damped_slope = float(np.clip(slope * 0.45, -cap, cap))
         f27 = level + damped_slope * 0.85
         f28 = f27 + damped_slope * 0.55
+        fitted = intercept + slope * t_sub
         min_std = 12.0 if is_level else 1.2
-        resid_std = max(min_std, float(np.std(y_sub - (intercept + slope * t_sub), ddof=1)) * 1.35)
+        resid_std = max(min_std, float(np.std(y_sub - fitted, ddof=1)) * 1.35)
+        for yr, act, fit_v in zip(t_sub, y_sub, fitted):
+            trace_rows.append({
+                "Year": int(yr),
+                "Actual (Post-2022)": round(float(act), 2),
+                "Sub-Period Fit": round(float(fit_v), 2),
+                "Residual": round(float(act - fit_v), 2),
+            })
+        params.update({
+            "raw_slope": round(float(slope), 3),
+            "damped_slope": round(float(damped_slope), 3),
+            "last_level": round(float(level), 2),
+            "cap": cap,
+        })
     else:
         # Damped Holt exponential smoothing across the full 10 years (2017-2026)
         # Dampens one-off structural-break innovations (e.g., 2021 collapse) so trend reflects current regime
@@ -273,6 +299,15 @@ def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = 
         trend = 0.0
         errors = []
         shock_thresh = 60.0 if is_level else 10.0
+        trace_rows.append({
+            "Year": int(t[0]),
+            "Actual": round(float(y[0]), 2),
+            "Predicted": None,
+            "Error": None,
+            "Updated Level (L)": round(level, 2),
+            "Updated Trend (T)": round(trend, 2),
+            "Note": "Initial state (L0 = Actual, T0 = 0)",
+        })
         for i in range(1, n):
             pred = level + phi * trend
             err = float(y[i]) - pred
@@ -280,13 +315,29 @@ def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = 
             prev_level = level
             level = alpha * float(y[i]) + (1.0 - alpha) * pred
             trend = beta * (level - prev_level) + (1.0 - beta) * (phi * trend)
+            note = "Normal update"
             if abs(err) > shock_thresh:
                 trend *= 0.30
+                note = f"Shock guard (|err| > {shock_thresh:.0f}) -> T x 0.30"
+            trace_rows.append({
+                "Year": int(t[i]),
+                "Actual": round(float(y[i]), 2),
+                "Predicted": round(pred, 2),
+                "Error": round(err, 2),
+                "Updated Level (L)": round(level, 2),
+                "Updated Trend (T)": round(trend, 2),
+                "Note": note,
+            })
         f27 = level + phi * trend
         f28 = level + (phi + phi ** 2) * trend
         recent_err = np.array(errors[-5:]) if len(errors) >= 5 else np.array(errors)
         min_std = 10.0 if is_level else 1.2
         resid_std = max(min_std, float(np.std(recent_err, ddof=1)) * 0.55)
+        params.update({
+            "alpha": alpha, "beta": beta, "phi": phi,
+            "shock_thresh": shock_thresh,
+            "L_2026": round(level, 2), "T_2026": round(trend, 2),
+        })
 
     return {
         "y27": round(float(f27), 2),
@@ -296,6 +347,8 @@ def fit_10yr_damped_forecast(years: np.ndarray, values: np.ndarray, mode: str = 
         "lo28": round(float(f28 - 1.65 * resid_std), 2),
         "hi28": round(float(f28 + 1.65 * resid_std), 2),
         "std": round(resid_std, 2),
+        "params": params,
+        "trace_df": pd.DataFrame(trace_rows),
     }
 
 
@@ -307,6 +360,7 @@ def simulate_2yr_scenario(
     aid_path: str,
     reform_push: str,
     anchor_model: str = "World Bank Baseline",
+    return_details: bool = False,
 ):
     """
     Calibrated 2-year scenario model (FY2027 & FY2028) grounded in World Bank Nov 2026 ADU
@@ -400,7 +454,7 @@ def simulate_2yr_scenario(
     hunger_27 = np.clip(19.2 - (pc_gr_27 - 0.6) * 0.9 + (cpi27 - 5.0) * 0.35 + extra_ret * 0.65, 11.0, 28.0)
     hunger_28 = np.clip(hunger_27 - (pc_gr_28 - 0.8) * 0.85 + (cpi28 - 5.0) * 0.30 + extra_ret * 0.45, 10.0, 29.0)
 
-    return pd.DataFrame([
+    df_out = pd.DataFrame([
         {
             "Year": 2027, "Type": "Your Scenario",
             "RealGDP_Growth": round(g27, 2), "GDP_pc_Growth": round(pc_gr_27, 2),
@@ -416,6 +470,34 @@ def simulate_2yr_scenario(
             "CPI_Avg": round(cpi28, 2), "Hunger_M": round(float(hunger_28), 1),
         },
     ])
+    if not return_details:
+        return df_out
+
+    attribution_df = pd.DataFrame([
+        {"Driver": f"Baseline Anchor ({anchor_model})", "FY2027 GDP (pp)": round(base_gdp[0], 2), "FY2028 GDP (pp)": round(base_gdp[1], 2), "FY2027 CPI (pp)": round(base_cpi[0], 2), "FY2028 CPI (pp)": round(base_cpi[1], 2)},
+        {"Driver": f"Pakistan Border ({border_status})", "FY2027 GDP (pp)": border_gdp[0], "FY2028 GDP (pp)": border_gdp[1], "FY2027 CPI (pp)": border_cpi[0], "FY2028 CPI (pp)": border_cpi[1]},
+        {"Driver": f"Weather & Harvest ({weather_harvest})", "FY2027 GDP (pp)": weather_gdp[0], "FY2028 GDP (pp)": weather_gdp[1], "FY2027 CPI (pp)": weather_cpi[0], "FY2028 CPI (pp)": weather_cpi[1]},
+        {"Driver": f"Iran / North Corridors ({corridor_risk})", "FY2027 GDP (pp)": corr_gdp[0], "FY2028 GDP (pp)": corr_gdp[1], "FY2027 CPI (pp)": corr_cpi[0], "FY2028 CPI (pp)": corr_cpi[1]},
+        {"Driver": f"External Aid ({aid_path})", "FY2027 GDP (pp)": aid_gdp[0], "FY2028 GDP (pp)": aid_gdp[1], "FY2027 CPI (pp)": aid_cpi[0], "FY2028 CPI (pp)": aid_cpi[1]},
+        {"Driver": f"Domestic Reforms ({reform_push})", "FY2027 GDP (pp)": ref_gdp[0], "FY2028 GDP (pp)": ref_gdp[1], "FY2027 CPI (pp)": 0.0, "FY2028 CPI (pp)": 0.0},
+        {"Driver": f"Extra Returnees ({extra_ret:+.1f}M/yr vs 0.4M base)", "FY2027 GDP (pp)": round(ret_gdp_27, 2), "FY2028 GDP (pp)": round(ret_gdp_28, 2), "FY2027 CPI (pp)": 0.0, "FY2028 CPI (pp)": 0.0},
+        {"Driver": "TOTAL SIMULATED RATE (%)", "FY2027 GDP (pp)": round(g27, 2), "FY2028 GDP (pp)": round(g28, 2), "FY2027 CPI (pp)": round(cpi27, 2), "FY2028 CPI (pp)": round(cpi28, 2)},
+    ])
+    details = {
+        "attribution_df": attribution_df,
+        "extra_ret": round(extra_ret, 2),
+        "pop_gr_27": round(pop_gr_27, 2),
+        "pop_gr_28": round(pop_gr_28, 2),
+        "pop_2027": round(pop_2027, 2),
+        "pop_2028": round(pop_2028, 2),
+        "rgdp26": rgdp26, "rgdp27": round(rgdp27, 1), "rgdp28": round(rgdp28, 1),
+        "pc26": pc26, "pc27": round(pc27, 2), "pc28": round(pc28, 2),
+        "g27": round(g27, 2), "g28": round(g28, 2),
+        "pc_gr_27": round(pc_gr_27, 2), "pc_gr_28": round(pc_gr_28, 2),
+        "cpi27": round(cpi27, 2), "cpi28": round(cpi28, 2),
+        "hunger_27": round(float(hunger_27), 1), "hunger_28": round(float(hunger_28), 1),
+    }
+    return df_out, details
 
 
 # ---------------------------------------------------------------------------
@@ -482,6 +564,8 @@ SCENARIO_DEFAULTS = {
     "sc_returnees": 0.4,
     "sc_aid": "Gradual Decline (Baseline)",
     "sc_reform": "Status Quo (Baseline)",
+    "wallet_base": 200.0,
+    "wallet_unit": "USD ($)",
 }
 for k, v in SCENARIO_DEFAULTS.items():
     if k not in st.session_state:
@@ -495,6 +579,14 @@ def go_step(idx: int):
 def cite_links(*keys):
     parts = [f"[{SOURCES[k][0]}]({SOURCES[k][1]})" for k in keys if k in SOURCES]
     st.caption("Sources: " + " · ".join(parts))
+
+
+def fmt_wallet(amount: float, unit_label: str) -> str:
+    if unit_label == "USD ($)":
+        return f"${amount:,.2f}"
+    if unit_label == "AFN (؋)":
+        return f"{amount:,.2f} AFN"
+    return f"{amount:,.2f}"
 
 
 def step_nav_buttons(position: str):
@@ -599,6 +691,115 @@ if idx == 0:
     k3.metric("Winter Hunger (IPC 3+)", "19.2M", "+3.3M vs post-harvest", delta_color="inverse")
     k4.metric("Top 2 Trade Corridors", "97%", "Iran & Central Asia", delta_color="off")
     cite_links("WB_ADU", "IPC")
+
+    with st.expander("🧮 How did we get -3.3% per person from +3.0% GDP growth? (Click to see step-by-step math)"):
+        st.markdown(
+            "Think of the national economy as **one pie** shared among every person in the country. "
+            "When the number of people sharing the pie grows faster than the pie itself, each person's slice shrinks:"
+        )
+        st.markdown(
+            "1. **Total Economy (Real GDP in constant 2015 USD — inflation already removed):**\n"
+            "   - FY2025: **$16,738M** → FY2026: **$17,246M**\n"
+            "   - Growth rate: `(17,246 − 16,738) ÷ 16,738 = +3.04%` *(reported as **+3.0%**)*\n"
+            "2. **People Sharing the Pie (Population, incl. >6M returnees since 2023–24):**\n"
+            "   - FY2025: **47.3M** → FY2026: **50.4M**\n"
+            "   - Population growth: `(50.4 − 47.3) ÷ 47.3 = +6.55%` *(reported as **+6.6%**)*\n"
+            "3. **Each Person's Slice (Real GDP ÷ Population):**\n"
+            "   - FY2025 slice: `$16,738M ÷ 47.3M = $353.87` *(WB Table 1 reports `$353.6` with unrounded population)*\n"
+            "   - FY2026 slice: `$17,246M ÷ 50.4M = $342.18` *(WB Table 1 reports `$342.1`)*\n"
+            "   - Per-person change: `($342.18 − $353.87) ÷ $353.87 = -3.30%`"
+        )
+        st.latex(r"g_{\text{per person}} = \frac{1 + g_{\text{GDP}}}{1 + g_{\text{Pop}}} - 1 = \frac{1.03035}{1.06554} - 1 = -3.30\%")
+
+    # Interactive Personal Wallet Calculator (synced across Step 1, Step 6, and Step 7)
+    st.subheader("💵 Personal Wallet Calculator: What Does -3.3% Mean for One Person?")
+    with st.container(border=True):
+        wc1, wc2 = st.columns([1.4, 1.0])
+        st.session_state.wallet_base = wc1.number_input(
+            "Enter a single person's 2025 income (try 200, or any monthly/weekly income):",
+            min_value=1.0,
+            max_value=1_000_000.0,
+            value=float(st.session_state.wallet_base),
+            step=10.0,
+            key="wallet_input_step1",
+        )
+        st.session_state.wallet_unit = wc2.selectbox(
+            "Display currency / unit:",
+            ["USD ($)", "AFN (؋)", "Custom units"],
+            index=["USD ($)", "AFN (؋)", "Custom units"].index(st.session_state.wallet_unit),
+            key="wallet_unit_step1",
+        )
+
+        w0 = float(st.session_state.wallet_base)
+        wu = st.session_state.wallet_unit
+        w26_real = w0 * (1.0 - 0.033)
+        w26_loss = w0 * 0.033
+        w26_flat_cash = w0 / 1.07
+        w26_cash_needed = w26_real * 1.07
+        w26_labor = w0 * (1.0 - 0.27)
+        w27_wb = w26_real * 1.006
+        w28_wb = w27_wb * 1.008
+        w27_drought = w26_real * (1.0 - 0.022)
+        w27_reopen = w26_real * (1.0 + 0.017)
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("2025 Starting Income", fmt_wallet(w0, wu), "Baseline (100%)", delta_color="off")
+        m2.metric("2026 Real Income (-3.3%)", fmt_wallet(w26_real, wu), f"{w26_real - w0:+.2f} buying power")
+        m3.metric("If Cash Stayed Flat (7% CPI)", fmt_wallet(w26_flat_cash, wu), f"{w26_flat_cash - w0:+.2f} (-6.5% real)")
+        m4.metric("Daily Laborer Food Power (-27%)", fmt_wallet(w26_labor, wu), f"{w26_labor - w0:+.2f} (flour terms)")
+
+        wallet_df = pd.DataFrame([
+            {"Point": "2025 Start", "Real Value": round(w0, 2), "Group": "Historical"},
+            {"Point": "2026 Actual (-3.3%)", "Real Value": round(w26_real, 2), "Group": "Historical"},
+            {"Point": "2027 WB Base (+0.6%)", "Real Value": round(w27_wb, 2), "Group": "WB Baseline"},
+            {"Point": "2028 WB Base (+0.8%)", "Real Value": round(w28_wb, 2), "Group": "WB Baseline"},
+            {"Point": "2027 Drought (-2.2%)", "Real Value": round(w27_drought, 2), "Group": "Downside Risk"},
+            {"Point": "2027 Reopen (+1.7%)", "Real Value": round(w27_reopen, 2), "Group": "Upside Risk"},
+        ])
+        w_bar = (
+            alt.Chart(wallet_df)
+            .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+            .encode(
+                x=alt.X("Point:N", sort=None, title=""),
+                y=alt.Y("Real Value:Q", title=f"Real Buying Power ({wu})", scale=alt.Scale(zero=False)),
+                color=alt.Color(
+                    "Group:N",
+                    scale=alt.Scale(range=["#5d6d7e", "#1f7a5f", "#c0392b", "#2980b9"]),
+                    legend=alt.Legend(orient="top"),
+                ),
+                tooltip=["Point", alt.Tooltip("Real Value:Q", format=",.2f")],
+            )
+            .properties(height=230)
+        )
+        st.altair_chart(w_bar, use_container_width=True)
+
+    with st.expander(f"🔍 Click to see the exact step-by-step calculation for your {fmt_wallet(w0, wu)} income"):
+        st.markdown("**1. National Average Real Income Drop (`-3.3%` in FY2026):**")
+        st.latex(
+            rf"\text{{Loss}} = {w0:,.2f} \times 0.033 = {w26_loss:,.2f} \quad\Longrightarrow\quad "
+            rf"\text{{2026 Real Value}} = {w0:,.2f} - {w26_loss:,.2f} = \mathbf{{{w26_real:,.2f}}}"
+        )
+        st.markdown(
+            f"**2. Cash Illusion vs. 7.0% Inflation:**\n"
+            f"- Because `-3.3%` is **inflation-adjusted**, even if this person's cash pay increased by `+3.5%` to **{fmt_wallet(w26_cash_needed, wu)}**, "
+            f"`7.0%` price inflation erodes it back to `{w26_cash_needed:,.2f} ÷ 1.07 =` **{fmt_wallet(w26_real, wu)}**.\n"
+            f"- If their cash pay stayed completely flat at **{fmt_wallet(w0, wu)}**, `7.0%` inflation shrinks its buying power to `{w0:,.2f} ÷ 1.07 =` **{fmt_wallet(w26_flat_cash, wu)}** (`-6.5%`).\n"
+            f"**3. Daily Casual Worker Reality (`-27%` Flour Purchasing Power):**\n"
+            f"- Unskilled casual workers got `-14%` fewer workdays, `-4%` lower daily wage, and `+13%` higher flour prices, cutting real food buying power by `-27%`: "
+            f"`{w0:,.2f} × (1 − 0.27) =` **{fmt_wallet(w26_labor, wu)}**.\n"
+            f"**4. Compounding into 2027 & 2028 (Change scenarios live in Step 6B):**"
+        )
+        st.dataframe(
+            pd.DataFrame([
+                {"Scenario / Year": "2026 Actual (-3.3%)", "Formula": f"{w0:,.2f} × (1 − 0.033)", "Real Value": fmt_wallet(w26_real, wu), "vs. 2025": f"{w26_real - w0:+.2f}"},
+                {"Scenario / Year": "2027 WB Baseline (+0.6%)", "Formula": f"{w26_real:,.2f} × 1.006", "Real Value": fmt_wallet(w27_wb, wu), "vs. 2025": f"{w27_wb - w0:+.2f}"},
+                {"Scenario / Year": "2028 WB Baseline (+0.8%)", "Formula": f"{w27_wb:,.2f} × 1.008", "Real Value": fmt_wallet(w28_wb, wu), "vs. 2025": f"{w28_wb - w0:+.2f}"},
+                {"Scenario / Year": "2027 Severe Drought (-2.2%)", "Formula": f"{w26_real:,.2f} × (1 − 0.022)", "Real Value": fmt_wallet(w27_drought, wu), "vs. 2025": f"{w27_drought - w0:+.2f}"},
+                {"Scenario / Year": "2027 Pakistan Border Reopens (+1.7%)", "Formula": f"{w26_real:,.2f} × 1.017", "Real Value": fmt_wallet(w27_reopen, wu), "vs. 2025": f"{w27_reopen - w0:+.2f}"},
+            ]),
+            hide_index=True,
+            use_container_width=True,
+        )
 
     st.subheader("The Defining Paradox: Total Output vs. Output per Person (10-Year View)")
     base18_gdp = float(MACRO_HISTORY.loc[MACRO_HISTORY["Year"] == 2018, "RealGDP_2015USD_M"].iloc[0])
@@ -773,6 +974,18 @@ elif idx == 2:
         c2.metric("Weekly Pay in Wheat Flour", "20 kg", "-27% vs 28 kg a year ago")
         c3.metric("Returnees Unable to Meet Basic Needs", "92%", "UNDP (vs 74% national)")
         c4.metric("Formal vs. Informal Sales/Worker", "5.9×", "Controlled for sector & region")
+
+        with st.expander("🧮 How is the -27% casual worker purchasing-power drop calculated? (Click to see math)"):
+            st.markdown(
+                "World Bank & WFP track weekly earnings across all 34 provinces in **kilograms of low-cost wheat flour** "
+                "using three real-world market ingredients:"
+            )
+            st.latex(r"\text{Weekly Flour (kg)} = \frac{\text{Workdays per Week} \times \text{Unskilled Daily Wage (AFN)}}{\text{Price of 1 kg Wheat Flour (AFN)}}")
+            st.markdown(
+                "- **September 2025:** `~2.29 days/week × ~312.5 AFN/day ≈ 716 AFN/week` ÷ `~25.6 AFN/kg` ≈ **28 kg of flour**\n"
+                "- **September 2026:** `1.97 days/week (-14%) × 300 AFN/day (-4%) = 591 AFN/week` ÷ `~29.6 AFN/kg (+13%)` ≈ **20 kg of flour**\n"
+                "- **Exact 34-Province Average Drop:** **-27%** (fewer workdays caused **~50%** of the loss, higher flour prices **~40%**, and lower daily wages **~10%**)."
+            )
 
         st.markdown("#### Formal vs. Informal Business Productivity Gap (World Bank 2025 Enterprise & Informal Surveys)")
         firm_df = pd.DataFrame([
@@ -1161,6 +1374,48 @@ elif idx == 5:
         )
         st.altair_chart(band_layer + line_layer, use_container_width=True)
 
+        with st.expander("🧮 Click to see exact 10-year statistical calculation & year-by-year trace"):
+            p = fit["params"]
+            if model_choice == "regime_weighted":
+                st.markdown(
+                    f"**Model: Regime-Weighted Damped Holt Exponential Smoothing** "
+                    f"(`α = {p['alpha']}`, `β = {p['beta']}`, `φ = {p['phi']}`, Shock Guard `|err| > {p['shock_thresh']:.0f}` → `T × 0.30`).\n"
+                    "Each year updates the underlying **Level ($L_t$)** and **Trend ($T_t$)** while preventing a one-off crash (like 2021) from permanently skewing the slope:"
+                )
+                st.latex(
+                    rf"\hat{{y}}_t = L_{{t-1}} + {p['phi']} T_{{t-1}}, \qquad "
+                    rf"L_t = {p['alpha']} y_t + {1-p['alpha']:.2f} \hat{{y}}_t, \qquad "
+                    rf"T_t = {p['beta']}(L_t - L_{{t-1}}) + {1-p['beta']:.2f}({p['phi']} T_{{t-1}})"
+                )
+                st.markdown(
+                    f"**Ending 2026 State:** `L₂₀₂₆ = {p['L_2026']}`, `T₂₀₂₆ = {p['T_2026']:+.2f}`  |  "
+                    f"**Empirical Error Std (2022–2026):** `σ = {fit['std']}`"
+                )
+                st.latex(
+                    rf"\text{{2027 Forecast}} = {p['L_2026']} + {p['phi']}({p['T_2026']:+.2f}) = \mathbf{{{fit['y27']}}} "
+                    rf"\quad (\text{{80\% band: }} \pm 1.28 \times {fit['std']} \Rightarrow [{fit['lo27']},\, {fit['hi27']}])"
+                )
+                st.latex(
+                    rf"\text{{2028 Forecast}} = {p['L_2026']} + ({p['phi']} + {p['phi']}^2)({p['T_2026']:+.2f}) = \mathbf{{{fit['y28']}}} "
+                    rf"\quad (\text{{80\% band: }} \pm 1.65 \times {fit['std']} \Rightarrow [{fit['lo28']},\, {fit['hi28']}])"
+                )
+            elif model_choice == "post_2022_trend":
+                st.markdown(
+                    f"**Model: Post-2022 Stabilization Trend (FY2023–FY2026 only)**\n"
+                    f"- Raw 4-year linear slope = `{p['raw_slope']:+.3f}` → Damped (`× 0.45`, capped at `±{p['cap']}`) = **`{p['damped_slope']:+.3f}`**.\n"
+                    f"- **2027 Forecast:** `{p['last_level']} + 0.85 × ({p['damped_slope']:+.3f}) =` **`{fit['y27']}`**  |  "
+                    f"**2028 Forecast:** `{fit['y27']} + 0.55 × ({p['damped_slope']:+.3f}) =` **`{fit['y28']}`**  |  `σ = {fit['std']}`"
+                )
+            else:
+                st.markdown(
+                    f"**Model: Naive 10-Year Linear OLS (FY2017–FY2026)** — included to show how strongly the 2021 structural break tilts an unweighted straight line:\n"
+                    f"- Fitted line: `y = {p['intercept']:,.2f} + ({p['slope']:+.4f}) × Year`, residual `σ = {fit['std']}`\n"
+                    f"- **2027 Forecast:** `{p['intercept']:,.2f} + ({p['slope']:+.4f}) × 2027 =` **`{fit['y27']}`**\n"
+                    f"- **2028 Forecast:** `{p['intercept']:,.2f} + ({p['slope']:+.4f}) × 2028 =` **`{fit['y28']}`**"
+                )
+            st.markdown("**Year-by-Year Calculation Trace (verify every row yourself):**")
+            st.dataframe(fit["trace_df"], hide_index=True, use_container_width=True)
+
         with st.expander("View Complete 10-Year Historical Table (FY2017–FY2026)"):
             st.dataframe(MACRO_HISTORY, hide_index=True, use_container_width=True)
             st.download_button(
@@ -1217,7 +1472,7 @@ elif idx == 5:
             horizontal=True,
         )
 
-        sim_df = simulate_2yr_scenario(
+        sim_df, sim_det = simulate_2yr_scenario(
             st.session_state.sc_border,
             st.session_state.sc_weather,
             st.session_state.sc_corridor,
@@ -1225,6 +1480,7 @@ elif idx == 5:
             st.session_state.sc_aid,
             st.session_state.sc_reform,
             st.session_state.sc_anchor,
+            return_details=True,
         )
         y27, y28 = sim_df.iloc[0], sim_df.iloc[1]
 
@@ -1265,6 +1521,63 @@ elif idx == 5:
             st.success(f"**Recovery Path:** Per-capita income begins recovering ({y27['GDP_pc_Growth']:+.1f}% in 2027, {y28['GDP_pc_Growth']:+.1f}% in 2028), easing household stress.")
         else:
             st.warning(f"**Fragile Stabilization:** Per-capita income barely moves ({y27['GDP_pc_Growth']:+.1f}% in 2027) and stays well below FY2024 ($374) and FY2019 ($558).")
+
+        # Live Personal Wallet Impact linked directly to your sliders
+        st.markdown("#### 💵 Live Impact on a Single Person's Wallet (Linked to Your Sliders Above)")
+        pw_c1, pw_c2 = st.columns([1.2, 2.8])
+        st.session_state.wallet_base = pw_c1.number_input(
+            f"2025 Starting Income ({st.session_state.wallet_unit}):",
+            min_value=1.0,
+            max_value=1_000_000.0,
+            value=float(st.session_state.wallet_base),
+            step=10.0,
+            key="wallet_input_step6",
+        )
+        w0_s = float(st.session_state.wallet_base)
+        wu_s = st.session_state.wallet_unit
+        w26_s = w0_s * (1.0 - 0.033)
+        w27_s = w26_s * (1.0 + y27["GDP_pc_Growth"] / 100.0)
+        w28_s = w27_s * (1.0 + y28["GDP_pc_Growth"] / 100.0)
+        with pw_c2:
+            wm1, wm2, wm3, wm4 = st.columns(4)
+            wm1.metric("2025 Start", fmt_wallet(w0_s, wu_s))
+            wm2.metric("2026 (-3.3%)", fmt_wallet(w26_s, wu_s), f"{w26_s - w0_s:+.2f}")
+            wm3.metric(f"2027 ({y27['GDP_pc_Growth']:+.1f}%)", fmt_wallet(w27_s, wu_s), f"{w27_s - w0_s:+.2f} vs 2025")
+            wm4.metric(f"2028 ({y28['GDP_pc_Growth']:+.1f}%)", fmt_wallet(w28_s, wu_s), f"{w28_s - w0_s:+.2f} vs 2025")
+
+        with st.expander("🧮 Click to see every step of your 2027–2028 scenario & wallet calculation"):
+            st.markdown("**Step 1 — Slider Attribution Table (How Total GDP Growth & Inflation Are Summed):**")
+            st.dataframe(sim_det["attribution_df"], hide_index=True, use_container_width=True)
+
+            st.markdown("**Step 2 — Population & Extra Returnees Elasticity (World Bank ADU Fig. 34):**")
+            st.markdown(
+                f"- Baseline assumes `0.4M` net returnees/yr (`2.78%` total population growth in 2027, `2.51%` in 2028).\n"
+                f"- Your slider (`{st.session_state.sc_returnees:.1f}M/yr`) adds `{sim_det['extra_ret']:+.1f}M` extra returnees/yr → "
+                f"Population grows **`{sim_det['pop_gr_27']:.2f}%`** in 2027 (`50.4M → {sim_det['pop_2027']:.2f}M`) and **`{sim_det['pop_gr_28']:.2f}%`** in 2028 (`→ {sim_det['pop_2028']:.2f}M`).\n"
+                f"- Using the World Bank's `0.44` returnee output elasticity, each `+1%` extra population adds `+0.44 pp` to total GDP (so per-capita GDP still falls when returnees surge)."
+            )
+
+            st.markdown("**Step 3 — Convert Total Real GDP & Population into One Person's Slice (2015 USD):**")
+            st.latex(
+                rf"\text{{Real GDP}}_{{2027}} = \$17,246\text{{M}} \times (1 + {sim_det['g27']/100:+.4f}) = \${sim_det['rgdp27']:,.1f}\text{{M}} "
+                rf"\;\Longrightarrow\; \text{{Per Capita}}_{{2027}} = \frac{{\${sim_det['rgdp27']:,.1f}\text{{M}}}}{{{sim_det['pop_2027']:.2f}\text{{M}}}} = \mathbf{{\${sim_det['pc27']:.2f}}} \;({sim_det['pc_gr_27']:+.2f}\%)"
+            )
+            st.latex(
+                rf"\text{{Real GDP}}_{{2028}} = \${sim_det['rgdp27']:,.1f}\text{{M}} \times (1 + {sim_det['g28']/100:+.4f}) = \${sim_det['rgdp28']:,.1f}\text{{M}} "
+                rf"\;\Longrightarrow\; \text{{Per Capita}}_{{2028}} = \frac{{\${sim_det['rgdp28']:,.1f}\text{{M}}}}{{{sim_det['pop_2028']:.2f}\text{{M}}}} = \mathbf{{\${sim_det['pc28']:.2f}}} \;({sim_det['pc_gr_28']:+.2f}\%)"
+            )
+
+            st.markdown("**Step 4 — Personal Wallet Compounding for Your Typed Income:**")
+            st.markdown(
+                f"- **2026:** `{w0_s:,.2f} × (1 − 0.033)` = **{fmt_wallet(w26_s, wu_s)}**\n"
+                f"- **2027:** `{w26_s:,.2f} × (1 + {y27['GDP_pc_Growth']/100:+.4f})` = **{fmt_wallet(w27_s, wu_s)}** (`{w27_s - w0_s:+.2f}` vs 2025)\n"
+                f"- **2028:** `{w27_s:,.2f} × (1 + {y28['GDP_pc_Growth']/100:+.4f})` = **{fmt_wallet(w28_s, wu_s)}** (`{w28_s - w0_s:+.2f}` vs 2025)"
+            )
+
+            st.markdown("**Step 5 — Illustrative Winter Acute Hunger Sensitivity (Anchored to IPC 19.2M):**")
+            st.latex(
+                rf"\text{{Hunger}}_{{2027}} = \text{{clip}}\!\left(19.2 - ({sim_det['pc_gr_27']:+.2f} - 0.6)\times 0.9 + ({sim_det['cpi27']:.2f} - 5.0)\times 0.35 + ({sim_det['extra_ret']:+.1f})\times 0.65,\; 11,\; 28\right) = \mathbf{{{sim_det['hunger_27']:.1f}\text{{M}}}}"
+            )
 
     with tab_live:
         st.markdown("Live benchmark against **6 regional neighbors** pulled directly from the **World Bank Open Data API**.")
@@ -1340,88 +1653,7 @@ elif idx == 6:
     m2.metric("2027–28 Per-Capita", f"{y27['GDP_pc_Growth']:+.1f}% → {y28['GDP_pc_Growth']:+.1f}%")
     m3.metric("2027–28 Inflation", f"{y27['CPI_Avg']:.1f}% → {y28['CPI_Avg']:.1f}%")
     m4.metric("Est. Hunger Load", f"{y27['Hunger_M']:.1f}M → {y28['Hunger_M']:.1f}M")
-    st.caption(
-        f"Assumptions: Anchor = **{st.session_state.sc_anchor}** · Border = **{st.session_state.sc_border}** · "
-        f"Harvest = **{st.session_state.sc_weather}** · Corridors = **{st.session_state.sc_corridor}** · "
-        f"Returnees = **{st.session_state.sc_returnees:.1f}M/yr** · Aid = **{st.session_state.sc_aid}** · Reform = **{st.session_state.sc_reform}**"
-    )
-
-    st.subheader("2. Prioritized Action Matrix (Urgency × Feasibility)")
-    f1, f2, f3 = st.columns(3)
-    quad_opts = ["All", "Deliver & Scale", "Prepare & De-Risk", "Build the Platform", "Appraise for Later"]
-    pick_quad = f1.selectbox("Sequencing Quadrant (WB Framework)", quad_opts)
-    only_role = f2.toggle(f"Highlight actions led by '{role}'", value=False)
-    horizon_pick = f3.selectbox("Time Horizon", ["All", "Immediate", "Near-Term", "Medium-Term", "Long-Term"])
-
-    plan_df = pd.DataFrame(
-        DECISION_ACTIONS,
-        columns=["Priority", "Domain", "Horizon", "Quadrant", "Evidence", "Recommended Decision", "Primary Lead", "KPI to Track"],
-    )
-    shown = plan_df.copy()
-    if pick_quad != "All":
-        shown = shown[shown["Quadrant"] == pick_quad]
-    if only_role:
-        shown = shown[shown["Primary Lead"] == role]
-    if horizon_pick != "All":
-        shown = shown[shown["Horizon"].str.contains(horizon_pick, case=False)]
-
-    quad_colors = {
-        "Deliver & Scale": "🟢",
-        "Prepare & De-Risk": "🟠",
-        "Build the Platform": "🔵",
-        "Appraise for Later": "⚪",
-    }
-    if shown.empty:
-        st.info("No actions match this filter combination. Turn off the role filter or choose 'All' to see the full matrix.")
-    else:
-        for _, row in shown.iterrows():
-            badge = quad_colors.get(row["Quadrant"], "")
-            with st.expander(f"{badge} **{row['Priority']}** ({row['Quadrant']} · {row['Horizon']})"):
-                st.markdown(
-                    f"**Evidence:** {row['Evidence']}\n\n"
-                    f"**Recommended Decision:** {row['Recommended Decision']}\n\n"
-                    f"**Primary Lead:** {row['Primary Lead']}  |  **KPI to Monitor:** `{row['KPI to Track']}`"
-                )
-
-    st.subheader("3. Export Your Data-Driven Decision Brief")
-    brief_md = f"""# Afghanistan Economy — Data-Driven Decision Brief
-Generated: {datetime.now().strftime('%d %b %Y %H:%M')}
-Decision Lens: {role}
-
-## Executive Diagnosis (Verified Dec 2026)
-- Total Real GDP grew 3.0% in FY2026, driven almost entirely by an 8% farm rebound, while population grew 6.6% (mass returns), causing Real GDP per person to fall 3.3% to $342 (2015 USD).
-- Acute food insecurity affects 15.9M people post-harvest and is projected to reach 19.2M (5.1M Emergency) in Winter 2026-27 (IPC).
-- 97% of imports rely on Iran and Central Asia; freshwater reserves are declining by 4.9B m3/year (World Bank).
-
-## Your Simulated 2027-2028 Forecast
-- Anchor: {st.session_state.sc_anchor}
-- Assumptions: Border={st.session_state.sc_border}; Harvest={st.session_state.sc_weather}; Corridors={st.session_state.sc_corridor}; Returnees={st.session_state.sc_returnees:.1f}M/yr; Aid={st.session_state.sc_aid}; Reform={st.session_state.sc_reform}
-- FY2027 Projection: Real GDP {y27['RealGDP_Growth']:.1f}%, GDP/Capita {y27['GDP_pc_Growth']:+.1f}% (${y27['RealGDP_pc_USD']:.0f}), CPI {y27['CPI_Avg']:.1f}%, Est. Hunger {y27['Hunger_M']:.1f}M
-- FY2028 Projection: Real GDP {y28['RealGDP_Growth']:.1f}%, GDP/Capita {y28['GDP_pc_Growth']:+.1f}% (${y28['RealGDP_pc_USD']:.0f}), CPI {y28['CPI_Avg']:.1f}%, Est. Hunger {y28['Hunger_M']:.1f}M
-
-## Filtered Priority Decisions ({len(shown)} items)
-""" + "\n".join(
-        f"- [{r['Quadrant']} | {r['Horizon']}] {r['Priority']}: {r['Recommended Decision']} (KPI: {r['KPI to Track']})"
-        for _, r in shown.iterrows()
-    )
-
-    d1, d2 = st.columns(2)
-    d1.download_button(
-        "📄 Download Executive Decision Brief (Markdown)",
-        brief_md,
-        "afghanistan_decision_brief_2027_2028.md",
-        mime="text/markdown",
-        use_container_width=True,
-    )
-    d2.download_button(
-        "📊 Download Filtered Action Matrix (CSV)",
-        shown.to_csv(index=False),
-        "afghanistan_action_matrix_2027_2028.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
-    cite_links("WB_ADU", "ADB", "UNDP", "IPC", "WFP", "OCHA", "UNHCR")
-
-# Bottom navigation bar
-st.divider()
-step_nav_buttons("bottom")
+    w0_7 = float(st.session_state.wallet_base)
+    wu_7 = st.session_state.wallet_unit
+    w26_7 = w0_7 * (1.0 - 0.033)
+    w27_7 = w26_7 * (1.0 + y27["GDP_pc_Growth"] / 100.0)
