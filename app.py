@@ -1682,4 +1682,4 @@ elif (cur_main, cur_sub_num) == (5, 2):
 
     gain = st.radio(
         "Select published academic annual output estimate:",
-        ["$400M (GDP estimate)", "$470M (Revenue low)", "$550M (Revenu)"
+        ["$400M (GDP estimate)", "$470M (Revenue low)", "$550M (Revenu)"]
